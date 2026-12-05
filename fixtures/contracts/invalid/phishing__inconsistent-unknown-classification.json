@@ -25,7 +25,7 @@
   },
   "interaction": {
     "tracking_token_id": "tok-id-2",
-    "access_classification": "unknown",
-    "classification_method": "heuristic"
+    "access_classification": "human_interaction_unverified",
+    "classification_method": "not_assessed"
   }
 }
