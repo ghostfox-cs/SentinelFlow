@@ -52,6 +52,20 @@ Each mixed file contained one reformatted source object, one changed object with
 
 Twelve PostgreSQL integration tests passed. Coverage includes original and conflicting source bytes, concurrent overlapping batches, rollback after an interrupted read, and readability of a saved Task 04 batch after migration. Both schemas and all twenty contract fixtures also passed validation. See the [CLI import instructions](../README.md#通过-cli-导入-wazuh-和-psl-jsonl) for reproduction.
 
+## Task 06 raw evidence verification (D08)
+
+On PostgreSQL 16.2, Alembic applied revision `0005` and found the database schema matched the models. A Task 05 batch upgraded from `0004` retained all three canonical events and acquired resolvable evidence IDs.
+
+| Acceptance check | Observed result |
+|---|---|
+| G2 pre-acceptance on the Task 02 reference case | All 2 Wazuh and 3 PSL rows produced valid canonical events. Repeating the inputs added zero canonical events. Invalid rows kept their line-specific rejection reasons. |
+| G4 source coverage | 5 of 5 canonical events had resolvable original bytes and a recorded SHA-256. |
+| G4 original sample verification | All 5 stored records and all 5 matching source-file lines passed verification. |
+| G4 modified sample verification | Changing line 1 in each copied source file produced a file hash mismatch and exit code `1`. The unchanged lines and stored bytes still verified. |
+| G4 damaged storage verification | An altered stored row produced a storage hash mismatch even against an intact source file. |
+
+Sixteen PostgreSQL integration tests passed. The tests also covered missing source lines, BOM and CRLF handling, byte-exact export, and retrieval of both passing and failing reports. Both schemas and all twenty contract fixtures passed validation. The [CLI walkthrough](../README.md#通过-cli-定位和核验证据) reproduces evidence lookup and verification.
+
 [psl-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/psl.jsonl
 [terminal-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/terminal.jsonl
 [import-manifests]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/imports/task04/manifests.json

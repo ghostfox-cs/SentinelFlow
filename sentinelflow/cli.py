@@ -1,55 +1,91 @@
-"""Local operator commands for offline event ingestion."""
+"""Local operator commands for offline event ingestion and evidence verification."""
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
 
 from sentinelflow.database import database_url, make_engine, make_session_factory
+from sentinelflow.evidence import (
+    EvidenceIntegrityError, evidence_manifest, evidence_report, export_evidence, verify_evidence,
+)
 from sentinelflow.ingestion import CONNECTORS, export_canonical, import_report, stage_import
 from sentinelflow.serialization import json_line
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="sentinelflow")
+    parser.set_defaults(not_found="Import batch not found", lookup=None)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in CONNECTORS:
         ingest = commands.add_parser(f"ingest-{name}", help=f"Import local {name.upper()} JSONL")
         ingest.add_argument("file", type=Path)
         ingest.set_defaults(connector=name)
-    report = commands.add_parser("import-report", help="Read a saved batch manifest")
-    report.add_argument("batch_id", type=UUID)
-    export = commands.add_parser("export-canonical", help="Export new canonical events as JSONL")
-    export.add_argument("batch_id", type=UUID)
+
+    for name, help_text, query in (
+        ("import-report", "Read a saved batch manifest", import_report),
+        ("export-canonical", "Export new canonical events as JSONL", export_canonical),
+        ("evidence-manifest", "Locate the original evidence of a batch", evidence_manifest),
+    ):
+        lookup = commands.add_parser(name, help=help_text)
+        lookup.add_argument("id", type=UUID, metavar="batch_id")
+        lookup.set_defaults(lookup=query)
+
+    report = commands.add_parser("evidence-report", help="Read a saved evidence verification result")
+    report.add_argument("id", type=UUID, metavar="verification_id")
+    report.set_defaults(lookup=evidence_report, not_found="Evidence verification not found")
+
+    export = commands.add_parser("export-evidence", help="Export a verified source line as original bytes")
+    export.add_argument("id", type=UUID, metavar="event_id")
+    export.set_defaults(lookup=export_evidence, not_found="Canonical event not found")
+
+    verify = commands.add_parser("verify-evidence", help="Verify the original evidence of a batch")
+    verify.add_argument("batch_id", type=UUID)
+    verify.add_argument("--file", type=Path, help="Also verify source lines in a local JSONL file")
     args = parser.parse_args()
 
     try:
         engine = make_engine(database_url())
         try:
             with make_session_factory(engine).begin() as session:
-                if args.command == "import-report":
-                    result = import_report(session, args.batch_id)
-                elif args.command == "export-canonical":
-                    result = export_canonical(session, args.batch_id)
+                if args.lookup is not None:
+                    result = args.lookup(session, args.id)
+                elif args.command == "verify-evidence":
+                    if args.file is None:
+                        result = verify_evidence(session, args.batch_id)
+                    else:
+                        with args.file.open("rb") as stream:
+                            result = verify_evidence(
+                                session, args.batch_id, stream, source_name=args.file.name,
+                            )
                 else:
                     with args.file.open("rb") as stream:
                         result = stage_import(session, args.connector, stream, args.file.name)
         finally:
             engine.dispose()
+    except EvidenceIntegrityError as error:
+        parser.exit(1, f"{error}\n")
     except OSError as error:
         parser.exit(2, f"{error}\n")
     except SQLAlchemyError as error:
-        parser.exit(2, f"PostgreSQL import error ({type(error).__name__}). Check the database and run migrations.\n")
+        parser.exit(2, f"PostgreSQL error ({type(error).__name__}). Check the database and run migrations.\n")
 
     if result is None:
-        parser.exit(2, "Import batch not found\n")
+        parser.exit(2, f"{args.not_found}\n")
     if args.command == "export-canonical":
         for event in result:
             print(json_line(event).decode("ascii"), end="")
         return 0
+    if args.command == "export-evidence":
+        sys.stdout.buffer.write(result)
+        return 0
+
     print(json.dumps(result, indent=2))
+    if args.command == "verify-evidence":
+        return {"passed": 0, "failed": 1, "empty": 2}[result["status"]]
     return int(args.command.startswith("ingest-") and bool(result["rejected"] or result["conflict"]))
 
 

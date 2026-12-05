@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from sentinelflow.connectors import RejectedRow, SourceIdentity, validate_psl, validate_wazuh
 from sentinelflow.models import CanonicalEvent, SourceImportBatch, SourceImportRow
 from sentinelflow.normalization import normalize_event, source_event_uuid
-from sentinelflow.serialization import json_line, timestamp
+from sentinelflow.serialization import json_line, source_line_bytes, timestamp
 
 CONNECTORS = {"psl": validate_psl, "wazuh": validate_wazuh}
 INSERT_CHUNK = 500
@@ -131,7 +131,7 @@ def stage_import(session: Session, connector: str, lines: Iterable[bytes], input
         row = {"batch_id": batch.id, "line_number": number}
         try:
             payload = _parse(line, number)
-            raw = line.removesuffix(b"\r\n") if line.endswith(b"\r\n") else line.removesuffix(b"\n")
+            raw = source_line_bytes(line)
             identity = validate(payload)
             row.update(_record_observation(session, batch, number, raw, payload, identity))
         except RejectedRow as error:

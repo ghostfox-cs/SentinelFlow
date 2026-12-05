@@ -2,7 +2,7 @@
 
 **证据驱动的自主安全调查平台** · Evidence-Driven Autonomous Security Investigation Platform
 
-当前版本支持离线安全意识演练、合成终端事件回放，以及 Wazuh 和 PSL JSONL 导入。导入时执行校验、UTC 规范化、去重和冲突记录，结果保存在 PostgreSQL。
+当前版本支持离线安全意识演练、合成终端事件回放，以及 Wazuh 和 PSL JSONL 导入。导入时执行校验、UTC 规范化、去重和冲突记录，并保存可核验的原始证据。
 
 ## Windows 本地部署
 
@@ -77,6 +77,32 @@ docker compose exec -T app python -m sentinelflow.cli export-canonical %BATCH_ID
 导入退出码 `0` 表示处理完成，`1` 表示批次已保存且包含冲突或拒收，`2` 表示命令、文件或数据库错误。只有重复记录的批次成功时返回 `0`，规范事件导出为空。
 
 使用旧版 Task 04 数据库时，Compose 启动会应用迁移。原批次仍可查询。如需为旧批次生成规范事件，请重新导入原 JSONL，以便保留源行字节。
+
+## 通过 CLI 定位和核验证据
+
+使用前面设置的 `%BATCH_ID%`，选择首次新增规范事件的批次。清单会列出证据编号、事件编号、原文件行号和 SHA-256。下面第二条命令核验数据库中的原始字节。
+
+```cmd
+docker compose exec -T app python -m sentinelflow.cli evidence-manifest %BATCH_ID%
+docker compose exec -T app python -m sentinelflow.cli verify-evidence %BATCH_ID%
+```
+
+加上 `--file` 可同时对照一个 JSONL 文件。下面使用容器中的 Wazuh 内置样本，请对应使用该文件的导入批次。核验自己的文件时，先按上文复制到容器，再传入相应的容器路径。
+
+```cmd
+docker compose exec -T app python -m sentinelflow.cli verify-evidence %BATCH_ID% --file fixtures/contracts/cases/awareness-001/wazuh.jsonl
+```
+
+把核验结果中的 `verification_id` 和证据清单中的 `event_id` 分别填入下面的命令。核验报告会保存在数据库中。导出的文件包含单条已核验的原始记录字节。
+
+```cmd
+set "VERIFICATION_ID=00000000-0000-0000-0000-000000000000"
+set "EVENT_ID=00000000-0000-0000-0000-000000000000"
+docker compose exec -T app python -m sentinelflow.cli evidence-report %VERIFICATION_ID%
+docker compose exec -T app python -m sentinelflow.cli export-evidence %EVENT_ID% > evidence.json
+```
+
+`verify-evidence` 返回 `0` 表示全部通过，`1` 表示存在摘要不符、缺失行或无效引用，`2` 表示批次无规范事件或命令执行出错。重复导入的批次可通过原批次做核验。
 
 ## Python 开发模式
 

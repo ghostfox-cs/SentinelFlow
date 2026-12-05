@@ -69,8 +69,18 @@ The CLI returns `0` for a saved batch containing only accepted or duplicate rows
 - Wazuh Sysmon Event ID 1 maps to `process.created` and Event ID 3 maps to `network.connection`. The Sysmon `utcTime` gives the occurrence time. PSL uses `occurred_at`. Both produce UTC RFC 3339 timestamps and preserve fractional precision. The original timestamps remain in the source row.
 - The stable identity combines the connector, source registration ID, source instance ID and native event ID. The offline Wazuh adapter uses the manager name for registration and instance. PSL supplies both IDs, and its UUID is normalized for identity comparison. Canonical event IDs are derived from that identity.
 - The first valid observation creates a canonical event. Its decoded JSON fingerprint is insensitive to key order, whitespace, BOM and line endings. A later row with the same identity and fingerprint is a duplicate. A differing fingerprint produces `source_identity_conflict` and preserves the original canonical record and the conflicting input.
-- Each new event points to its first import row. The SHA-256 covers the exact source bytes excluding the LF or CRLF delimiter and includes a BOM when present. The source row and canonical event commit together. Task 06 adds evidence verification.
+- Each new event points to its first import row. The SHA-256 covers the exact source bytes excluding the LF or CRLF delimiter and includes a BOM when present. The source row and canonical event commit together. Canonical `evidence_refs` includes the source evidence ID.
 - Batches from revision `0003` remain readable. Re-import their original files to generate canonical events with exact source references. Rows originally staged under `0003` have no stored source bytes or canonical ID.
+
+## Raw evidence verification
+
+The evidence ID `<batch_id>:<line>` identifies the first accepted source row for a canonical event. The stored reference `import://<batch_id>/<line>` resolves through the batch and physical line recorded in PostgreSQL. The batch manifest also identifies the source connector, input basename, import time and native event identity. Migration `0005` adds evidence IDs to canonical events from Task 05 using their retained source rows.
+
+`evidence-manifest` reports source coverage as `linked / canonical_events`. A linked origin has its captured bytes, recorded digest, canonical event ID and source identity. A batch without canonical events has `null` coverage. A duplicate or conflicting input remains in its own import manifest, and its canonical event resolves to the first accepted row.
+
+`verify-evidence` checks the link and recomputes SHA-256 over stored bytes. With `--file`, it also hashes the supplied file at the same physical lines. It checks the selected evidence rows from both sources, using the same LF and CRLF delimiter handling as ingestion and retaining any BOM. The result gives the expected and observed digests and reports mismatches, missing lines or invalid references.
+
+Each completed check persists a separate report with a verification ID, UTC timestamp, batch, outcome, and per-line details. These remain queryable with `evidence-report`, including failed checks. `export-evidence` checks the selected event against stored evidence and returns the original line bytes after a match.
 
 ## Versioning
 
