@@ -114,6 +114,19 @@ class GraphSnapshot(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     details: Mapped[dict] = mapped_column(JSONB)
     scenario_bytes: Mapped[bytes | None] = mapped_column(LargeBinary)
+    snapshot_sha256: Mapped[str | None] = mapped_column(String(64), unique=True)
+    sealed: Mapped[bool] = mapped_column(server_default="false")
+
+
+class SnapshotTimeline(Base):
+    __tablename__ = "snapshot_timeline"
+    __table_args__ = (CheckConstraint("position >= 0", name="ck_snapshot_position"),)
+
+    snapshot_id: Mapped[UUID] = mapped_column(
+        ForeignKey("graph_snapshots.id", ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(primary_key=True)
+    details: Mapped[dict] = mapped_column(JSONB)
 
 
 class GraphNode(Base):

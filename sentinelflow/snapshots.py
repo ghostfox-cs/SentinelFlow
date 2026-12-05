@@ -1,0 +1,104 @@
+"""Frozen investigation manifest, ordering and content verification."""
+
+import os
+import re
+import subprocess
+from functools import cache
+from hashlib import sha256
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from sentinelflow.evidence import EvidenceIntegrityError, inspect_evidence
+from sentinelflow.models import CanonicalEvent, EvidenceRecord, SnapshotTimeline, SourceImportBatch
+from sentinelflow.serialization import json_line
+
+SNAPSHOT_VERSION = "1.0.0"
+
+
+class SnapshotIntegrityError(EvidenceIntegrityError):
+    """The persisted investigation content failed its snapshot checksum."""
+
+
+@cache
+def code_revision():
+    value = os.environ.get("SENTINELFLOW_REVISION")
+    if value is None:
+        try:
+            value = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.CalledProcessError):
+            return None
+    return value if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", value) else None
+
+
+def _timeline_key(item):
+    occurred_at = item["occurred_at"]
+    if occurred_at is None:
+        return (True, "", "", item["event_id"])
+    second, _, fraction = occurred_at.removesuffix("Z").partition(".")
+    return (False, second, fraction, item["event_id"])
+
+
+def build_snapshot_inputs(session: Session, graph, batch_ids, previous, resolved):
+    batches = list(session.scalars(select(SourceImportBatch).where(SourceImportBatch.id.in_(batch_ids))
+                                  .order_by(SourceImportBatch.id)))
+    events = list(session.scalars(select(CanonicalEvent).where(CanonicalEvent.origin_batch_id.in_(batch_ids))))
+    refs = set(session.scalars(select(EvidenceRecord.evidence_ref).where(EvidenceRecord.batch_id.in_(batch_ids))))
+    refs.update(f"{event.origin_batch_id}:{event.origin_line_number}" for event in events)
+    if graph["scenario"]:
+        refs.add(graph["scenario"]["evidence_ref"])
+
+    evidence = []
+    for ref in sorted(refs):
+        record, _ = inspect_evidence(session, ref)
+        evidence.append({
+            "evidence_ref": ref,
+            "availability_at_build": record["availability"] if record else "legacy_unavailable",
+            "integrity_at_build": record["integrity"] if record else "unavailable",
+            "manifest_sha256": record["manifest_sha256"] if record else None,
+            "byte_sha256": record["byte_sha256"] if record else None,
+            "event_id": record["event_id"] if record else None,
+            "disposition": record["disposition"] if record else None,
+            "origin": record["origin"] if record else None,
+        })
+    by_event = {event["event_id"]: sorted({item["entity_id"] for item in event["entities"]})
+                for event in resolved["events"]}
+    timeline = []
+    for event in events:
+        event_id = str(event.id)
+        timeline.append({
+            "event_id": event_id, "event_type": event.payload["event_type"],
+            "occurred_at": event.payload["time"]["event_time"], "source_type": event.payload["source"]["source_type"],
+            "entity_ids": by_event.get(event_id, []),
+            "evidence_ref": f"{event.origin_batch_id}:{event.origin_line_number}",
+            "evidence_status_at_build": "verified" if event_id in by_event else "unverified",
+        })
+    timeline.sort(key=_timeline_key)
+    manifest = {
+        "batches": [{"batch_id": str(batch.id), "connector": batch.connector} for batch in batches],
+        "selected_event_ids": [item["event_id"] for item in timeline],
+        "parser_versions": {"psl": "1.0.0", "wazuh": "1.0.0"},
+        "rule_version": graph["graph_version"], "code_sha": code_revision(),
+        "source_registry_version": None,
+        "scenario_sha256": graph["scenario"]["sha256"] if graph["scenario"] else None,
+        "evidence_index": evidence,
+    }
+    return {
+        "snapshot_version": SNAPSHOT_VERSION, "snapshot_status": "frozen",
+        "supersedes_snapshot_id": str(previous) if previous else None,
+        "input_manifest": manifest,
+    }, timeline
+
+
+def timeline_rows(session, snapshot_id, *, offset=None, limit=None):
+    query = select(SnapshotTimeline.position, SnapshotTimeline.details).where(
+        SnapshotTimeline.snapshot_id == snapshot_id,
+    ).order_by(SnapshotTimeline.position)
+    if offset is not None:
+        query = query.offset(offset).limit(limit)
+    return session.execute(query).all()
+
+
+def snapshot_digest(graph, timeline, edge_references):
+    payload = {"graph": graph, "timeline": timeline, "edge_references": edge_references}
+    return sha256(b"sentinelflow:snapshot:1.0.0\n" + json_line(payload)).hexdigest()

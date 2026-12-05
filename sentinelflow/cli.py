@@ -15,7 +15,7 @@ from sentinelflow.evidence import (
     EvidenceIntegrityError, catalog_detail, change_evidence, evidence_manifest, evidence_report,
     export_evidence, export_evidence_ref, lifecycle_audit, verify_evidence,
 )
-from sentinelflow.graph import build_graph, export_graph_scenario, graph_snapshot
+from sentinelflow.graph import build_graph, export_graph_scenario, export_snapshot, graph_snapshot
 from sentinelflow.ingestion import CONNECTORS, export_canonical, import_report, stage_import
 from sentinelflow.serialization import json_line
 
@@ -81,8 +81,10 @@ def main() -> int:
     resolve.add_argument("--scenario", type=Path, help="Supply case message-link evidence")
     graph = commands.add_parser("build-graph", help="Build and save an evidence graph from imported batches")
     graph.add_argument("batch_ids", type=UUID, nargs="+", metavar="batch_id")
+    graph.add_argument("--supersedes", type=UUID, help="Link the prior snapshot in this case")
     graph.add_argument("--scenario", type=Path, help="Supply scenario link and assignment evidence")
     for name, help_text, query, error in (
+        ("export-snapshot", "Verify and export a frozen investigation", export_snapshot, "Graph snapshot not found"),
         ("show-graph", "Read a saved graph", graph_snapshot, "Graph snapshot not found"),
         ("export-graph-scenario", "Export the original graph scenario", export_graph_scenario, "Graph scenario not found"),
     ):
@@ -99,8 +101,10 @@ def main() -> int:
                     result = args.lookup(session, args.id)
                 elif args.command in {"resolve-entities", "build-graph"}:
                     scenario = read_scenario(args.scenario) if args.scenario is not None else None
-                    run = build_graph if args.command == "build-graph" else resolve_entities
-                    result = run(session, args.batch_ids, scenario)
+                    if args.command == "build-graph":
+                        result = build_graph(session, args.batch_ids, scenario, supersedes_snapshot_id=args.supersedes)
+                    else:
+                        result = resolve_entities(session, args.batch_ids, scenario)
                 elif args.command == "evidence-lifecycle":
                     result = change_evidence(
                         session, args.ref, args.action, actor=args.actor, reason=args.reason,

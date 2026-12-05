@@ -1,0 +1,318 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SentinelFlow frozen investigation 1.0.0",
+  "type": "object",
+  "required": [
+    "snapshot",
+    "timeline"
+  ],
+  "properties": {
+    "snapshot": {
+      "type": "object",
+      "required": [
+        "snapshot_id",
+        "created_at",
+        "snapshot_sha256",
+        "graph_version",
+        "batch_ids",
+        "case_id",
+        "scenario",
+        "gaps",
+        "review",
+        "nodes",
+        "edges",
+        "evidence",
+        "snapshot_version",
+        "snapshot_status",
+        "supersedes_snapshot_id",
+        "input_manifest"
+      ],
+      "properties": {
+        "snapshot_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "snapshot_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "graph_version": {
+          "type": "string"
+        },
+        "batch_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "case_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scenario": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "review": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "snapshot_version": {
+          "const": "1.0.0"
+        },
+        "snapshot_status": {
+          "const": "frozen"
+        },
+        "supersedes_snapshot_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "input_manifest": {
+          "type": "object",
+          "required": [
+            "batches",
+            "selected_event_ids",
+            "parser_versions",
+            "rule_version",
+            "code_sha",
+            "source_registry_version",
+            "scenario_sha256",
+            "evidence_index"
+          ],
+          "properties": {
+            "batches": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "batch_id",
+                  "connector"
+                ],
+                "properties": {
+                  "batch_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "connector": {
+                    "enum": [
+                      "wazuh",
+                      "psl"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "selected_event_ids": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "parser_versions": {
+              "type": "object",
+              "required": [
+                "wazuh",
+                "psl"
+              ],
+              "properties": {
+                "wazuh": {
+                  "const": "1.0.0"
+                },
+                "psl": {
+                  "const": "1.0.0"
+                }
+              },
+              "additionalProperties": false
+            },
+            "rule_version": {
+              "type": "string"
+            },
+            "code_sha": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+            },
+            "source_registry_version": {
+              "type": "null"
+            },
+            "scenario_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "evidence_index": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "evidence_ref",
+                  "availability_at_build",
+                  "integrity_at_build",
+                  "manifest_sha256",
+                  "byte_sha256",
+                  "event_id",
+                  "disposition",
+                  "origin"
+                ],
+                "properties": {
+                  "evidence_ref": {
+                    "type": "string"
+                  },
+                  "availability_at_build": {
+                    "enum": [
+                      "retained",
+                      "restricted",
+                      "purged",
+                      "legacy_unavailable"
+                    ]
+                  },
+                  "integrity_at_build": {
+                    "enum": [
+                      "verified",
+                      "unchecked",
+                      "unavailable",
+                      "mismatch"
+                    ]
+                  },
+                  "manifest_sha256": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "byte_sha256": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "event_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  },
+                  "disposition": {
+                    "enum": [
+                      "accepted",
+                      "duplicate",
+                      "conflict",
+                      "scenario",
+                      null
+                    ]
+                  },
+                  "origin": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "timeline": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "event_id",
+          "event_type",
+          "occurred_at",
+          "source_type",
+          "entity_ids",
+          "evidence_ref",
+          "evidence_status_at_build"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "entity_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence_ref": {
+            "type": "string"
+          },
+          "evidence_status_at_build": {
+            "enum": [
+              "verified",
+              "unverified"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -208,3 +208,27 @@ Set retention with `--retention-until` and record the independently managed
 backup expiration with `--backup-expires-at`. There is no scheduled purge.
 Purging a native document also retires its equivalent observations under the
 same canonical event. The catalog, canonical derivatives and audit survive.
+
+## Investigation snapshot v1.0.0
+
+Published snapshots contain a frozen graph, an ordered timeline, and an input
+manifest binding all selected catalog entries. Timeline positions sort by UTC
+whole seconds, fractional digits, then event ID. Unknown times sort last.
+`export-snapshot SNAPSHOT_ID` verifies and exports the graph and timeline.
+`build-graph ... --supersedes PREVIOUS_SNAPSHOT_ID` records the preceding version.
+Snapshots from migration 0006 preserve their IDs and return `legacy_partial`.
+Their stored graph remains readable and the compatible timeline uses live rows.
+
+Snapshot content uses the same JSON encoding as the evidence manifest with
+the prefix `sentinelflow:snapshot:1.0.0\n`. The digest covers graph fields
+and metadata, graph components, position plus timeline item pairs, and edge
+reference bindings sorted by edge ID and evidence reference. Timestamps
+inside content use explicit UTC strings. Wall-clock creation time and current
+evidence availability are independent of the digest. A UUIDv5 using the
+URL namespace and `sentinelflow:frozen-investigation:1.0.0:<digest>` identifies
+the snapshot. Compose builds can inject the exact code SHA via
+`SENTINELFLOW_REVISION`; source checkouts resolve it from Git.
+
+The API exposes `snapshot_status` on case metadata. Evidence detail combines
+`at_build` with the live catalog verification. Raw reads authenticate against
+the frozen manifest and byte digests in addition to current availability.
