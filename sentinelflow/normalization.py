@@ -106,9 +106,14 @@ def _wazuh(record: dict, native_type: str) -> tuple[dict, str]:
     return mapping, _utc(data["utcTime"], sysmon=True)
 
 
-def source_event_uuid(connector: str, identity: SourceIdentity, record: dict) -> UUID:
+def source_event_uuid(
+    connector: str, identity: SourceIdentity, record: dict, binding: dict | None = None,
+) -> UUID:
     source_id = record["source"]["source_id"] if connector == "psl" else identity.instance_id
     native_id = str(UUID(identity.event_id)) if connector == "psl" else identity.event_id
+    if binding and not binding["legacy_identity_key"]:
+        key = [connector, binding["registration_id"], binding["instance_id"], native_id]
+        return uuid5(NAMESPACE_URL, "sentinelflow:registered-canonical:v1:" + json.dumps(key, ensure_ascii=True))
     key = [connector, source_id, identity.instance_id, native_id]
     return uuid5(NAMESPACE_URL, "sentinelflow:canonical:v1:" + json.dumps(key, ensure_ascii=True))
 

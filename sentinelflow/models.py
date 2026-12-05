@@ -38,6 +38,7 @@ class SourceImportBatch(Base):
     connector: Mapped[str] = mapped_column(String(16))
     input_name: Mapped[str] = mapped_column(Text)
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_bindings: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class SourceImportRow(Base):
@@ -78,6 +79,7 @@ class SourceImportRow(Base):
         ForeignKey("canonical_events.id", name="fk_source_import_canonical_event", use_alter=True)
     )
     raw_bytes: Mapped[bytes | None] = mapped_column(LargeBinary)
+    source_identity: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class CanonicalEvent(Base):
@@ -214,3 +216,58 @@ class EvidenceAudit(Base):
     reason: Mapped[str] = mapped_column(Text)
     result: Mapped[dict] = mapped_column(JSONB)
     request_id: Mapped[str] = mapped_column(String(128))
+
+
+class SourceRegistration(Base):
+    __tablename__ = "source_registrations"
+    __table_args__ = (
+        CheckConstraint("connector IN ('psl', 'wazuh')", name="ck_registry_connector"),
+        CheckConstraint("status IN ('active','paused')", name="ck_registry_status"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    connector: Mapped[str] = mapped_column(String(16))
+    scope_id: Mapped[str] = mapped_column(String(128))
+    tenant: Mapped[str | None] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(16))
+    identity_revision: Mapped[int]
+
+
+class RegisteredSourceInstance(Base):
+    __tablename__ = "registered_source_instances"
+    __table_args__ = (
+        CheckConstraint("status IN ('active','paused','retired')", name="ck_registry_instance_status"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    registration_id: Mapped[UUID] = mapped_column(ForeignKey("source_registrations.id"), index=True)
+    producer_id: Mapped[str] = mapped_column(String(256))
+    producer_instance: Mapped[str] = mapped_column(String(256))
+    legacy_key: Mapped[str | None] = mapped_column(String(1200), unique=True)
+    status: Mapped[str] = mapped_column(String(16))
+    identity_revision: Mapped[int]
+
+
+class SourceAlias(Base):
+    __tablename__ = "source_aliases"
+
+    connector: Mapped[str] = mapped_column(String(16), primary_key=True)
+    scope_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    alias_type: Mapped[str] = mapped_column(String(32), primary_key=True)
+    normalized_value: Mapped[str] = mapped_column(String(1200), primary_key=True)
+    instance_id: Mapped[UUID] = mapped_column(ForeignKey("registered_source_instances.id"))
+    alias_revision: Mapped[int]
+    effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[str] = mapped_column(Text)
+
+
+class SourceRegistryAudit(Base):
+    __tablename__ = "source_registry_audit"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    instance_id: Mapped[UUID] = mapped_column(ForeignKey("registered_source_instances.id"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    actor: Mapped[str] = mapped_column(Text)
+    action: Mapped[str] = mapped_column(String(32))
+    reason: Mapped[str] = mapped_column(Text)
+    result: Mapped[dict] = mapped_column(JSONB)

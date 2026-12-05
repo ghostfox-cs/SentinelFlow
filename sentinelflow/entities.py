@@ -82,13 +82,18 @@ def _stable_id(kind: str, value: object) -> str:
     return f"{kind}:{uuid5(NAMESPACE_URL, f'sentinelflow:entities:v1:{kind}:{encoded}')}"
 
 
-def _scope(payload: dict) -> dict[str, str]:
+def _scope(payload: dict, identity: dict | None) -> dict[str, str]:
     source = payload["source"]
     scope = {
         "source_type": source["source_type"],
         "source_id": source["source_id"],
         "source_instance_id": source.get("source_instance_id", source["source_id"]),
     }
+    if identity and identity.get("ownership") == "registered":
+        scope.update(source_id=identity["producer_id"], source_instance_id=identity["instance_id"],
+                     source_registration_id=identity["registration_id"], scope_id=identity["scope_id"])
+        if identity["tenant"]:
+            scope["tenant_id"] = identity["tenant"]
     if "tenant_id" in payload:
         scope["tenant_id"] = payload["tenant_id"]
     return scope
@@ -226,7 +231,7 @@ def resolve_entities(
                 review.append({"reason": "unverified_source_evidence", "event_ids": [event_id]})
                 continue
             payload = canonical.payload
-            attributes, scope = payload["attributes"], _scope(payload)
+            attributes, scope = payload["attributes"], _scope(payload, row.source_identity)
             evidence_refs = payload["evidence_refs"]
             occurrence = payload["time"]["event_time"]
             event = {

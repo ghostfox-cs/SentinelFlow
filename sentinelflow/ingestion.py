@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from hashlib import sha256
+from ntpath import basename
 from json import JSONDecodeError
 from uuid import UUID, uuid4
 
@@ -17,6 +18,7 @@ from sentinelflow.evidence import stage_source_evidence
 from sentinelflow.models import CanonicalEvent, SourceImportBatch, SourceImportRow
 from sentinelflow.normalization import normalize_event, source_event_uuid
 from sentinelflow.serialization import json_line, source_line_bytes, timestamp
+from sentinelflow.source_registry import fingerprint_source, lock_import_registry, observed_source, resolve_source
 
 CONNECTORS = {"psl": validate_psl, "wazuh": validate_wazuh}
 INSERT_CHUNK = 500
@@ -80,10 +82,10 @@ def _parse(line: bytes, number: int) -> dict:
 
 def _record_observation(
     session: Session, batch: SourceImportBatch, number: int, raw: bytes,
-    payload: dict, identity: SourceIdentity,
+    payload: dict, identity: SourceIdentity, binding: dict,
 ) -> dict:
-    event_id = source_event_uuid(batch.connector, identity, payload)
-    digest = sha256(json_line(payload)).hexdigest()
+    event_id = source_event_uuid(batch.connector, identity, payload, binding)
+    digest = sha256(json_line(fingerprint_source(batch.connector, payload, binding))).hexdigest()
     existing = session.get(CanonicalEvent, event_id)
     conflict_ref = None
     row = {
@@ -94,6 +96,7 @@ def _record_observation(
         "payload": payload,
         "canonical_event_id": event_id,
         "raw_bytes": raw,
+        "source_identity": binding,
     }
     if existing is None:
         event = normalize_event(
@@ -113,29 +116,46 @@ def _record_observation(
             error_code="source_identity_conflict",
             reason="This source identity already has a different payload. The original event was retained.",
         )
-    stage_source_evidence(session, batch, number, row, conflicts_with_ref=conflict_ref)
+    stage_source_evidence(session, batch, number, row, conflicts_with_ref=conflict_ref, content_digest=digest)
     return row
 
 
-def stage_import(session: Session, connector: str, lines: Iterable[bytes], input_name: str) -> dict:
+def stage_import(
+    session: Session, connector: str, lines: Iterable[bytes], input_name: str, *,
+    instance_id: UUID | None = None, scope: str | None = None, allow_local: bool = True,
+) -> dict:
     validate = CONNECTORS[connector]
     # Serialize batch writers while allowing reports to read committed events. This keeps
     # the first observation stable even when concurrent files contain different line orders.
     session.execute(text("LOCK TABLE canonical_events IN SHARE ROW EXCLUSIVE MODE"))
+    lock_import_registry(session, may_discover=instance_id is None and allow_local)
     batch = SourceImportBatch(
-        id=uuid4(), connector=connector, input_name=input_name, imported_at=datetime.now(UTC)
+        id=uuid4(), connector=connector, input_name=basename(input_name), imported_at=datetime.now(UTC)
     )
     session.add(batch)
     session.flush()
 
     pending = []
+    bindings = {}
+    resolved = {}
     for number, line in enumerate(lines, start=1):
         row = {"batch_id": batch.id, "line_number": number}
         try:
             payload = _parse(line, number)
             raw = source_line_bytes(line)
             identity = validate(payload)
-            row.update(_record_observation(session, batch, number, raw, payload, identity))
+            observed = observed_source(connector, identity, payload)
+            if observed not in resolved:
+                resolved[observed] = resolve_source(session, connector, observed, instance_id=instance_id,
+                                                    scope=scope, allow_local=allow_local)
+            binding = resolved[observed]
+            if instance_id is not None and (
+                ("scope_id" in payload and payload["scope_id"] != scope)
+                or ("tenant_id" in payload and payload["tenant_id"] != binding["tenant"])
+            ):
+                raise RejectedRow("source_scope_mismatch", "Payload scope or tenant differs from the selected instance")
+            row.update(_record_observation(session, batch, number, raw, payload, identity, binding))
+            bindings[observed] = binding
         except RejectedRow as error:
             row.update(status="rejected", error_code=error.code, reason=str(error))
         except RecursionError:
@@ -150,6 +170,7 @@ def stage_import(session: Session, connector: str, lines: Iterable[bytes], input
             pending.clear()
     if pending:
         session.execute(insert(SourceImportRow), pending)
+    batch.source_bindings = [bindings[key] for key in sorted(bindings)]
     return _manifest(session, batch)
 
 
@@ -164,6 +185,7 @@ def _manifest(session: Session, batch: SourceImportBatch) -> dict:
             cast(SourceImportRow.canonical_event_id, Text).label("canonical_event_id"),
             SourceImportRow.error_code,
             SourceImportRow.reason,
+            SourceImportRow.source_identity,
         )
         .where(SourceImportRow.batch_id == batch.id)
         .order_by(SourceImportRow.line_number)
@@ -176,6 +198,7 @@ def _manifest(session: Session, batch: SourceImportBatch) -> dict:
         "input_name": batch.input_name,
         "imported_at": timestamp(batch.imported_at),
         "received": len(records),
+        "source_bindings": batch.source_bindings,
         "accepted": counts["accepted"],
         "duplicate": counts["duplicate"],
         "conflict": counts["conflict"],

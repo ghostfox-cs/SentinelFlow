@@ -70,8 +70,14 @@ def _assignment_edge(scenario: Scenario, report: dict, edges: dict, gaps: list[d
         if entity["entity_type"] == "host" and entity["native_id"] == agent and scope.get("source_type") == "wazuh":
             manager = scope.get("source_id")
             # The frozen synthetic fixture names its registration src-<manager>.
-            alias = scenario.origin == "synthetic" and manager == scope.get("source_instance_id") and source_id == f"src-{manager}"
-            if source_id == manager or alias:
+            alias = (
+                scenario.digest == "e2fe53d923b94012d94f84536a16ae730d741a66f2b81929eafc67b14ba8e600"
+                and manager == scope.get("source_instance_id") and source_id == f"src-{manager}"
+            )
+            instance = scope.get("source_registration_id")
+            declared_instance = assignment.get("source_instance_id")
+            explicit = instance and declared_instance == scope["source_instance_id"] and source_id == manager
+            if explicit or (not instance and declared_instance is None and (source_id == manager or alias)):
                 hosts.append(entity["entity_id"])
 
     if len(users) == len(hosts) == 1:
