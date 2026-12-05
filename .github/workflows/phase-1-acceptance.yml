@@ -2,7 +2,7 @@ name: Phase 1 Acceptance
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'phase-1/task*']
   workflow_dispatch:
 
 permissions:
@@ -10,14 +10,15 @@ permissions:
 
 jobs:
   clean-compose:
-    name: Deploy and verify G1–G5
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    name: Verify release deployment, upgrade and G1–G5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       COMPOSE_PROJECT_NAME: sentinelflow-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+      SENTINELFLOW_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16.16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
         env:
           POSTGRES_USER: sentinelflow
           POSTGRES_PASSWORD: sentinelflow-ci
@@ -33,57 +34,77 @@ jobs:
       - name: Configure Git object format
         run: git config --global init.defaultObjectFormat sha256
 
-      - name: Check out acceptance revision
+      - name: Check out the exact candidate
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          fetch-depth: 0
 
-      - name: Verify checked-out revision and record dataset lock
-        env:
-          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify the candidate and record locked inputs
         run: |
-          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          test "$(git rev-parse HEAD)" = "$SENTINELFLOW_REVISION"
           mkdir -p acceptance-output
           git rev-parse HEAD > acceptance-output/revision.txt
-          sha256sum fixtures/benchmark/v0.1/sha256.json > acceptance-output/dataset-sha256.txt
+          sha256sum requirements.txt fixtures/benchmark/v0.1/sha256.json fixtures/benchmark/v0.1.1/sha256.json > acceptance-output/inputs-sha256.txt
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
+          cache-dependency-path: requirements-dev.txt
 
-      - name: Verify contracts and run automated tests
+      - name: Verify contracts, tests and 0006 recovery
         env:
           SENTINELFLOW_TEST_DATABASE_URL: postgresql+psycopg://sentinelflow:sentinelflow-ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/sentinelflow_test
         run: |
-          mkdir -p acceptance-output
           python -m pip install -r requirements-dev.txt
-          python scripts/validate_contracts.py
+          python scripts/validate_contracts.py | tee acceptance-output/contracts.log
           python -m pytest -q --junitxml=acceptance-output/tests.xml
+          git worktree add --detach "$RUNNER_TEMP/sf-0006" 9363d29bd74a2412245383261a7de726d136d36081dd64a323bee749abc41e78
+          if ! test -x /usr/lib/postgresql/16/bin/pg_dump; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client-16
+          fi
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          python -m scripts.release_upgrade --old-checkout "$RUNNER_TEMP/sf-0006" > acceptance-output/upgrade-recovery.json
 
       - name: Build and start clean Compose project
         run: |
           docker compose config --quiet
           docker compose up --build --wait --wait-timeout 120
-          curl --fail --silent --show-error http://127.0.0.1:8000/ready
+          curl --fail --silent --show-error http://127.0.0.1:8000/ready > acceptance-output/readiness.json
+          docker compose port app 8000 | tee acceptance-output/binding.txt
+          test "$(cat acceptance-output/binding.txt)" = "127.0.0.1:8000"
+          docker compose exec -T db psql -U sentinelflow -Atc 'SELECT version_num FROM alembic_version' > acceptance-output/migration-head.txt
 
-      - name: Run the live demo and frozen benchmark
+      - name: Replay the live demo and both benchmark layers
         run: |
           docker compose exec -T app python -m sentinelflow.acceptance \
-            --revision "$(git rev-parse HEAD)" > acceptance-output/acceptance.json
+            --revision "$SENTINELFLOW_REVISION" > acceptance-output/acceptance.json
+          docker compose exec -T app python -m sentinelflow.benchmark --layered --junit /tmp/benchmark.xml > acceptance-output/benchmark.json
+          docker compose cp app:/tmp/benchmark.xml acceptance-output/benchmark.xml
 
-      - name: Collect Compose status and logs
+      - name: Archive the candidate image and platform
+        run: |
+          app_id="$(docker inspect --format '{{.Image}}' "$(docker compose ps -q app)")"
+          db_id="$(docker inspect --format '{{.Image}}' "$(docker compose ps -q db)")"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$app_id")" = "$SENTINELFLOW_REVISION"
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{json .RepoDigests}}' "$app_id" "$db_id" > acceptance-output/images.txt
+          docker image save "$app_id" | gzip -n > acceptance-output/sentinelflow-image.tar.gz
+          docker version > acceptance-output/docker-version.txt
+          docker compose version > acceptance-output/compose-version.txt
+
+      - name: Record logs and archive hashes
         if: always()
         run: |
           mkdir -p acceptance-output
           docker compose ps -a > acceptance-output/compose-status.txt
           docker compose logs --no-color > acceptance-output/compose.log
+          cd acceptance-output
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 
-      - name: Upload pre-acceptance results
+      - name: Upload release evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:

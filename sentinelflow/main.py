@@ -5,18 +5,22 @@ from string import Template
 from typing import Literal
 from uuid import UUID
 
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from sentinelflow import __version__, lab
+from sentinelflow.contracts import ROOT
 from sentinelflow.database import database_url, make_engine, make_session_factory
 from sentinelflow.investigation import router as investigation_router
 from sentinelflow.models import (
-    Campaign, CanonicalEvent, EvidenceVerification, GraphSnapshot, LabEvent, SourceImportBatch, SourceImportRow,
+    Campaign, CanonicalEvent, EvidenceAudit, EvidenceRecord, EvidenceVerification, GraphSnapshot, LabEvent,
+    RegisteredSourceInstance, SnapshotTimeline, SourceImportBatch, SourceImportRow,
 )
 from sentinelflow.serialization import json_line
 from sentinelflow.web import Database
@@ -71,6 +75,7 @@ def jsonl_attachment(name: str, events: list[dict]) -> Response:
 
 
 def create_app(url: str | None = None) -> FastAPI:
+    expected_heads = set(ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini"))).get_heads())
     engine = make_engine(url or database_url())
 
     @asynccontextmanager
@@ -96,13 +101,20 @@ def create_app(url: str | None = None) -> FastAPI:
     def ready():
         try:
             with engine.connect() as connection:
+                heads = set(connection.scalars(text("SELECT version_num FROM alembic_version")))
+                if heads != expected_heads:
+                    return JSONResponse({"status": "unavailable"}, status_code=503)
                 connection.execute(select(Campaign.terminal_replay).limit(0))
                 connection.execute(select(LabEvent.id).limit(0))
                 connection.execute(select(SourceImportBatch.id).limit(0))
                 connection.execute(select(SourceImportRow.canonical_event_id).limit(0))
                 connection.execute(select(CanonicalEvent.id).limit(0))
                 connection.execute(select(EvidenceVerification.id).limit(0))
-                connection.execute(select(GraphSnapshot.id).limit(0))
+                connection.execute(select(GraphSnapshot.sealed).limit(0))
+                connection.execute(select(SnapshotTimeline.snapshot_id).limit(0))
+                connection.execute(select(EvidenceRecord.evidence_ref).limit(0))
+                connection.execute(select(EvidenceAudit.id).limit(0))
+                connection.execute(select(RegisteredSourceInstance.id).limit(0))
         except SQLAlchemyError:
             return JSONResponse({"status": "unavailable"}, status_code=503)
         return {"status": "ready"}
