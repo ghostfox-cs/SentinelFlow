@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ghostfox-cs/SentinelFlow/blob/main/schemas/v1/phishing-simulation-event.schema.json",
+  "title": "SentinelFlow Phishing Simulation Lab Event",
+  "description": "Version 1.0.0 source event contract emitted by the authorized, controlled Phishing Simulation Lab. It intentionally excludes credentials and raw tracking secrets.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "event_id", "event_type", "occurred_at", "emitted_at", "source", "campaign"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "event_id": { "type": "string", "format": "uuid" },
+    "event_type": { "type": "string", "enum": ["campaign.created", "campaign.started", "campaign.ended", "email.submitted", "smtp.accepted", "smtp.rejected", "link.accessed", "landing_page.viewed", "recipient.reported"] },
+    "occurred_at": { "type": "string", "format": "date-time", "description": "Time the PSL event occurred, with explicit timezone." },
+    "emitted_at": { "type": "string", "format": "date-time", "description": "Time PSL serialized or emitted this event." },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_id", "source_type", "source_instance_id", "source_event_id"],
+      "properties": {
+        "source_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "source_type": { "const": "phishing_simulation_lab" },
+        "source_instance_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "source_event_id": { "type": "string", "minLength": 1, "maxLength": 512 }
+      }
+    },
+    "campaign": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["campaign_id", "campaign_type", "environment"],
+      "properties": {
+        "campaign_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "campaign_type": { "const": "awareness_simulation" },
+        "scenario_id": { "type": "string", "maxLength": 128 },
+        "environment": { "type": "string", "enum": ["local_mailpit", "authorized_test_sink"] }
+      }
+    },
+    "recipient": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recipient_id", "recipient_classification"],
+      "properties": {
+        "recipient_id": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Pseudonymous participant identifier; do not place a real email address or direct identifier here." },
+        "recipient_classification": { "type": "string", "enum": ["synthetic", "authorized_test_participant"] },
+        "cohort_id": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["message_id", "template_id"],
+      "properties": {
+        "message_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "template_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "smtp_message_id": { "type": "string", "maxLength": 512 }
+      }
+    },
+    "delivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sink_id", "smtp_status"],
+      "properties": {
+        "sink_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "smtp_status": { "type": "string", "enum": ["accepted", "rejected", "pending", "unknown"] },
+        "smtp_response_code": { "type": "integer", "minimum": 100, "maximum": 599 }
+      }
+    },
+    "interaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tracking_token_id", "access_classification", "classification_method"],
+      "properties": {
+        "tracking_token_id": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Opaque token identifier. Never include the raw token or signed tracking URL." },
+        "request_id": { "type": "string", "maxLength": 128 },
+        "access_classification": { "type": "string", "enum": ["unknown", "suspected_automated", "human_interaction_unverified", "human_confirmed"] },
+        "classification_method": { "type": "string", "enum": ["not_assessed", "heuristic", "analyst_review", "explicit_user_confirmation"] },
+        "user_agent_family": { "type": "string", "maxLength": 128 },
+        "redacted_client_ip": { "type": "string", "maxLength": 64, "description": "Optional minimized or masked network identifier. Do not store raw client IP by default." },
+        "referrer_category": { "type": "string", "enum": ["none", "internal", "external", "unknown"] },
+        "landing_page_id": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["report_channel"],
+      "properties": {
+        "report_channel": { "type": "string", "enum": ["mail_client_report", "training_portal", "manual_operator"] }
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "description": "Reserved for reviewed, non-sensitive, namespaced PSL extension data.",
+      "additionalProperties": true
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "event_type": { "enum": ["email.submitted", "smtp.accepted", "smtp.rejected"] } }, "required": ["event_type"] },
+      "then": { "required": ["recipient", "message", "delivery"] }
+    },
+    {
+      "if": { "properties": { "event_type": { "enum": ["link.accessed", "landing_page.viewed"] } }, "required": ["event_type"] },
+      "then": { "required": ["recipient", "message", "interaction"] }
+    },
+    {
+      "if": { "properties": { "event_type": { "const": "recipient.reported" } }, "required": ["event_type"] },
+      "then": { "required": ["recipient", "message", "report"] }
+    }
+  ]
+}
