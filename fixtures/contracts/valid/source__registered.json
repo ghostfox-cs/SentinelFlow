@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0.0",
+  "registration_id": "2b98651c-4545-40df-936d-b730107f4fd3",
+  "instance_id": "ef2ab389-9ed3-42c6-93ca-c52431674f4e",
+  "connector": "wazuh",
+  "scope_id": "lab-a",
+  "tenant": null,
+  "registration_status": "active",
+  "instance_status": "active",
+  "identity_revision": 1,
+  "registration_revision": 1,
+  "producer_id": "manager-a",
+  "producer_instance": "manager-a",
+  "legacy_identity_key": null,
+  "ownership": "registered",
+  "observed_identity": {
+    "producer_id": "manager-a",
+    "producer_instance": "manager-a"
+  },
+  "matched_by": "registered_primary",
+  "alias_revision": 1
+}

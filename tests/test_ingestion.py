@@ -425,7 +425,9 @@ def test_evidence_upgrade_links_task05_events_and_empty_batches_do_not_pass(post
             from sentinelflow.serialization import json_line, source_line_bytes
             batch_id = uuid4()
             at = datetime.now(UTC)
-            session.add(SourceImportBatch(id=batch_id, connector="psl", input_name="task05.jsonl", imported_at=at))
+            session.execute(SourceImportBatch.__table__.insert().values(
+                id=batch_id, connector="psl", input_name="task05.jsonl", imported_at=at,
+            ))
             session.flush()
             for line, raw_line in enumerate(source, 1):
                 raw = source_line_bytes(raw_line)
@@ -437,7 +439,7 @@ def test_evidence_upgrade_links_task05_events_and_empty_batches_do_not_pass(post
                 session.add(CanonicalEvent(id=event_id, origin_batch_id=batch_id, origin_line_number=line,
                                            source_payload_sha256=sha256(json_line(payload)).hexdigest(), payload=event))
                 session.flush()
-                session.add(SourceImportRow(batch_id=batch_id, line_number=line, status="accepted",
+                session.execute(SourceImportRow.__table__.insert().values(batch_id=batch_id, line_number=line, status="accepted",
                                             source_event_id=identity.event_id, source_instance_id=identity.instance_id,
                                             source_event_type=identity.event_type, canonical_event_id=event_id,
                                             raw_bytes=raw, payload=payload))

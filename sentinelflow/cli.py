@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -9,6 +10,7 @@ from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from sentinelflow.connectors import RejectedRow
 from sentinelflow.database import database_url, make_engine, make_session_factory
 from sentinelflow.entities import ScenarioError, read_scenario, resolve_entities
 from sentinelflow.evidence import (
@@ -18,6 +20,7 @@ from sentinelflow.evidence import (
 from sentinelflow.graph import build_graph, export_graph_scenario, export_snapshot, graph_snapshot
 from sentinelflow.ingestion import CONNECTORS, export_canonical, import_report, stage_import
 from sentinelflow.serialization import json_line
+from sentinelflow.source_registry import administer_source, register_source, source_audit
 
 
 def utc_datetime(value: str) -> datetime:
@@ -37,6 +40,9 @@ def main() -> int:
     for name in CONNECTORS:
         ingest = commands.add_parser(f"ingest-{name}", help=f"Import local {name.upper()} JSONL")
         ingest.add_argument("file", type=Path)
+        ingest.add_argument("--source-instance", type=UUID)
+        ingest.add_argument("--scope")
+        ingest.add_argument("--require-registration", action="store_true")
         ingest.set_defaults(connector=name)
 
     for name, help_text, query in (
@@ -91,7 +97,29 @@ def main() -> int:
         lookup = commands.add_parser(name, help=help_text)
         lookup.add_argument("id", type=UUID, metavar="snapshot_id")
         lookup.set_defaults(lookup=query, not_found=error)
+    register = commands.add_parser("source-register")
+    register.add_argument("connector", choices=sorted(CONNECTORS))
+    register.add_argument("scope")
+    register.add_argument("producer")
+    register.add_argument("producer_instance")
+    register.add_argument("--tenant")
+    register.add_argument("--registration", type=UUID)
+
+    admin = commands.add_parser("source-admin")
+    admin.add_argument("instance", type=UUID)
+    admin.add_argument("action", choices=["alias", "pause", "resume", "retire"])
+    admin.add_argument("--producer")
+    admin.add_argument("--producer-instance")
+    for command in (register, admin):
+        command.add_argument("--actor", required=True)
+        command.add_argument("--reason", required=True)
+        command.set_defaults(not_found="Source instance not found")
+    audit = commands.add_parser("source-audit")
+    audit.add_argument("id", type=UUID, metavar="source_instance")
+    audit.set_defaults(lookup=source_audit, not_found="Source instance not found")
     args = parser.parse_args()
+    if args.command.startswith("ingest-") and args.source_instance is not None and args.scope is None:
+        parser.error("--source-instance requires --scope")
 
     try:
         engine = make_engine(database_url())
@@ -105,6 +133,15 @@ def main() -> int:
                         result = build_graph(session, args.batch_ids, scenario, supersedes_snapshot_id=args.supersedes)
                     else:
                         result = resolve_entities(session, args.batch_ids, scenario)
+                elif args.command == "source-register":
+                    result = register_source(
+                        session, args.connector, args.scope, args.producer, args.producer_instance,
+                        actor=args.actor, reason=args.reason, tenant=args.tenant, registration_id=args.registration,
+                    )
+                elif args.command == "source-admin":
+                    result = administer_source(session, args.instance, args.action, actor=args.actor,
+                                               reason=args.reason, producer=args.producer,
+                                               producer_instance=args.producer_instance)
                 elif args.command == "evidence-lifecycle":
                     result = change_evidence(
                         session, args.ref, args.action, actor=args.actor, reason=args.reason,
@@ -120,9 +157,15 @@ def main() -> int:
                             )
                 else:
                     with args.file.open("rb") as stream:
-                        result = stage_import(session, args.connector, stream, args.file.name)
+                        result = stage_import(
+                            session, args.connector, stream, args.file.name, instance_id=args.source_instance,
+                            scope=args.scope, allow_local=not (args.require_registration or
+                                os.environ.get("SENTINELFLOW_REQUIRE_SOURCE_REGISTRATION") == "1"),
+                        )
         finally:
             engine.dispose()
+    except RejectedRow as error:
+        parser.exit(1, f"{error.code}: {error}\n")
     except EvidenceIntegrityError as error:
         parser.exit(1, f"{error}\n")
     except (OSError, ScenarioError) as error:
