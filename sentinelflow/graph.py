@@ -5,14 +5,17 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from sentinelflow.entities import Scenario, resolve_entities
-from sentinelflow.evidence import export_evidence_ref, stage_scenario_evidence
-from sentinelflow.models import GraphEdge, GraphEdgeEvidence, GraphNode, GraphSnapshot
+from sentinelflow.evidence import export_evidence_ref, inspect_evidence, stage_scenario_evidence
+from sentinelflow.models import GraphEdge, GraphEdgeEvidence, GraphNode, GraphSnapshot, SnapshotTimeline
 from sentinelflow.serialization import json_line, timestamp
+from sentinelflow.snapshots import (
+    SnapshotIntegrityError, build_snapshot_inputs, snapshot_digest, timeline_rows,
+)
 
 GRAPH_VERSION = "1.0.0"
 DIRECT_RULES = {
@@ -164,23 +167,67 @@ def _build(report: dict, scenario: Scenario | None) -> dict:
     }
 
 
-def build_graph(session: Session, batch_ids: list[UUID], scenario: Scenario | None = None) -> dict | None:
-    report = resolve_entities(session, batch_ids, scenario)
-    if report is None:
-        return None
+def build_graph(
+    session: Session, batch_ids: list[UUID], scenario: Scenario | None = None, *,
+    supersedes_snapshot_id: UUID | None = None,
+) -> dict | None:
+    # Exclude writers of canonical inputs while making the multi-query observation.
+    # Concurrent builders can share this lock, and the content digest arbitrates publication.
+    session.execute(text("LOCK TABLE canonical_events IN SHARE MODE"))
+    previous = session.get(GraphSnapshot, supersedes_snapshot_id) if supersedes_snapshot_id else None
+    if supersedes_snapshot_id and previous is None:
+        raise SnapshotIntegrityError("Previous snapshot was not found")
+    if previous and previous.details["case_id"] != (scenario.case_id if scenario else None):
+        raise SnapshotIntegrityError("Previous snapshot belongs to another case")
+    if previous and scenario is None and not set(previous.details["batch_ids"]).intersection(map(str, batch_ids)):
+        raise SnapshotIntegrityError("A case without an explicit ID must share an input batch with its predecessor")
+
+    usable_scenario = scenario
     if scenario:
         stage_scenario_evidence(session, scenario.evidence_ref, scenario.input_name, scenario.raw)
-    graph = _build(report, scenario)
-    snapshot_id = _content_id("graph-snapshot", graph)
+        detail, _ = inspect_evidence(session, scenario.evidence_ref)
+        if detail["integrity"] != "verified":
+            usable_scenario = None
+    report = resolve_entities(session, batch_ids, usable_scenario)
+    if report is None:
+        return None
+    graph = _build(report, usable_scenario)
+    if scenario and usable_scenario is None:
+        graph.update(case_id=scenario.case_id, scenario={
+            "evidence_ref": scenario.evidence_ref, "sha256": scenario.digest,
+            "input_name": scenario.input_name, "case_id": scenario.case_id,
+        })
+        graph["gaps"] = [item for item in graph["gaps"] if item["reason"] != "scenario_not_supplied"]
+        graph["gaps"].append({"reason": "scenario_evidence_unavailable", "evidence_ref": scenario.evidence_ref})
+    graph["nodes"].sort(key=lambda node: node["entity_id"])
+    metadata, timeline = build_snapshot_inputs(session, graph, batch_ids, supersedes_snapshot_id, report)
+    graph.update(metadata)
+    evidence = {item["evidence_ref"]: item for item in graph["evidence"]}
+    bindings = [
+        _edge_binding(edge["edge_id"], ref, evidence[ref].get("event_id"), evidence[ref])
+        for edge in graph["edges"] for ref in edge["evidence_refs"]
+    ]
+    digest = snapshot_digest(graph, list(enumerate(timeline)), bindings)
+    snapshot_id = uuid5(NAMESPACE_URL, f"sentinelflow:frozen-investigation:1.0.0:{digest}")
     details = {key: value for key, value in graph.items() if key not in {"nodes", "edges", "evidence"}}
     created = session.scalar(
         pg_insert(GraphSnapshot).values(
-            id=snapshot_id, created_at=datetime.now(UTC), details=details,
-        ).on_conflict_do_nothing(index_elements=[GraphSnapshot.id]).returning(GraphSnapshot.id)
+            id=snapshot_id, created_at=datetime.now(UTC), details=details, snapshot_sha256=digest,
+        ).on_conflict_do_nothing(index_elements=[GraphSnapshot.snapshot_sha256]).returning(GraphSnapshot.id)
     )
     if created is not None:
         _save_components(session, snapshot_id, graph)
+        if timeline:
+            session.execute(insert(SnapshotTimeline), [
+                {"snapshot_id": snapshot_id, "position": position, "details": item}
+                for position, item in enumerate(timeline)
+            ])
+        session.execute(update(GraphSnapshot).where(GraphSnapshot.id == snapshot_id).values(sealed=True))
     return graph_snapshot(session, snapshot_id)
+
+
+def _edge_binding(edge_id, ref, event_id, details):
+    return [edge_id, ref, event_id, details]
 
 
 def _save_components(session: Session, snapshot_id: UUID, graph: dict) -> None:
@@ -211,12 +258,19 @@ def graph_snapshot(session: Session, snapshot_id: UUID) -> dict | None:
     snapshot = session.get(GraphSnapshot, snapshot_id)
     if snapshot is None:
         return None
-    nodes = list(session.scalars(
-        select(GraphNode.details).where(GraphNode.snapshot_id == snapshot_id).order_by(GraphNode.id)
-    ))
+    node_rows = session.execute(
+        select(GraphNode.id, GraphNode.details).where(GraphNode.snapshot_id == snapshot_id)
+    ).all()
+    if snapshot.snapshot_sha256 and any(node_id != details["entity_id"] for node_id, details in node_rows):
+        raise SnapshotIntegrityError("snapshot_digest_mismatch")
+    nodes = [details for _, details in node_rows]
     refs = defaultdict(list)
     evidence = {}
-    for item in session.scalars(select(GraphEdgeEvidence).where(GraphEdgeEvidence.snapshot_id == snapshot_id)):
+    bindings = []
+    reference_rows = session.scalars(select(GraphEdgeEvidence).where(GraphEdgeEvidence.snapshot_id == snapshot_id))
+    for item in reference_rows:
+        bindings.append(_edge_binding(str(item.edge_id), item.evidence_ref,
+                                      str(item.event_id) if item.event_id else None, item.details))
         refs[item.edge_id].append(item.evidence_ref)
         evidence[item.evidence_ref] = item.details
     edges = [
@@ -226,14 +280,36 @@ def graph_snapshot(session: Session, snapshot_id: UUID) -> dict | None:
         }
         for edge in session.scalars(select(GraphEdge).where(GraphEdge.snapshot_id == snapshot_id).order_by(GraphEdge.id))
     ]
-    return {
-        "snapshot_id": str(snapshot.id), "created_at": timestamp(snapshot.created_at), **snapshot.details,
-        "nodes": nodes, "edges": edges, "evidence": [evidence[ref] for ref in sorted(evidence)],
+    content = {
+        **snapshot.details, "nodes": sorted(nodes, key=lambda item: item["entity_id"]),
+        "edges": edges, "evidence": [evidence[ref] for ref in sorted(evidence)],
     }
+    if snapshot.snapshot_sha256 is not None:
+        digest = snapshot_digest(content, [tuple(row) for row in timeline_rows(session, snapshot_id)],
+                                 sorted(bindings, key=lambda row: row[:2]))
+        expected_id = uuid5(NAMESPACE_URL, f"sentinelflow:frozen-investigation:1.0.0:{digest}")
+        if not snapshot.sealed or digest != snapshot.snapshot_sha256 or snapshot.id != expected_id:
+            raise SnapshotIntegrityError("snapshot_digest_mismatch")
+    else:
+        if snapshot.sealed or snapshot.details.get("snapshot_status") == "frozen":
+            raise SnapshotIntegrityError("snapshot_digest_mismatch")
+        content["snapshot_status"] = "legacy_partial"
+    return {"snapshot_id": str(snapshot.id), "created_at": timestamp(snapshot.created_at),
+            "snapshot_sha256": snapshot.snapshot_sha256, **content}
+
+
+def export_snapshot(session: Session, snapshot_id: UUID) -> dict | None:
+    graph = graph_snapshot(session, snapshot_id)
+    if graph is None:
+        return None
+    if graph["snapshot_status"] == "legacy_partial":
+        raise SnapshotIntegrityError("legacy_partial")
+    return {"snapshot": graph, "timeline": [row.details for row in timeline_rows(session, snapshot_id)]}
 
 
 def export_graph_scenario(session: Session, snapshot_id: UUID) -> bytes | None:
     snapshot = session.get(GraphSnapshot, snapshot_id)
     if snapshot is None or snapshot.details["scenario"] is None:
         return None
+    graph_snapshot(session, snapshot_id)
     return export_evidence_ref(session, snapshot.details["scenario"]["evidence_ref"])

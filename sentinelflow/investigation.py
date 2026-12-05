@@ -16,6 +16,7 @@ from sentinelflow.evidence import EvidenceIntegrityError, export_evidence, expor
 from sentinelflow.graph import export_graph_scenario, graph_snapshot
 from sentinelflow.models import EvidenceRecord, CanonicalEvent, GraphEdgeEvidence, GraphNode, GraphSnapshot, SourceImportBatch
 from sentinelflow.serialization import timestamp
+from sentinelflow.snapshots import SnapshotIntegrityError, timeline_rows
 from sentinelflow.web import Database
 
 CASES_PATH = "/api/v1/cases"
@@ -41,6 +42,7 @@ def _case_summary(snapshot_id: UUID, created_at: datetime, details: dict) -> dic
         "batch_ids": details["batch_ids"],
         "created_at": timestamp(created_at),
         "graph_version": details["graph_version"],
+        "snapshot_status": details.get("snapshot_status", "legacy_partial"),
         "gap_count": len(details["gaps"]),
         "links": {"case": path, "timeline": f"{path}/timeline", "graph": f"{path}/graph"},
     }
@@ -51,6 +53,13 @@ def _case(session: Session, snapshot_id: UUID) -> GraphSnapshot:
     if snapshot is None:
         raise HTTPException(status_code=404, detail="Case snapshot not found")
     return snapshot
+
+
+def _verified_graph(session, snapshot_id):
+    try:
+        return graph_snapshot(session, snapshot_id)
+    except SnapshotIntegrityError as error:
+        raise HTTPException(status_code=409, detail=str(error), headers=RESPONSE_HEADERS) from error
 
 
 def _evidence_links(snapshot_id: UUID, ref: str) -> dict:
@@ -76,9 +85,12 @@ def list_cases(session: Database, limit: PageLimit = 50, offset: PageOffset = 0)
 def case_detail(snapshot_id: UUID, session: Database) -> dict:
     """Read case metadata and links for an exact graph snapshot."""
     snapshot = _case(session, snapshot_id)
+    graph = _verified_graph(session, snapshot_id)
     return {
         **_case_summary(snapshot.id, snapshot.created_at, snapshot.details),
-        "gaps": snapshot.details["gaps"],
+        "gaps": graph["gaps"],
+        "snapshot_sha256": graph["snapshot_sha256"],
+        "supersedes_snapshot_id": graph.get("supersedes_snapshot_id"),
     }
 
 
@@ -99,6 +111,15 @@ def _timeline_entities(session: Session, snapshot_id: UUID, ids: set[str]) -> di
 def timeline(snapshot_id: UUID, session: Database, limit: PageLimit = 50, offset: PageOffset = 0) -> dict:
     """Read canonical events in the selected batches in UTC occurrence order."""
     snapshot = _case(session, snapshot_id)
+    graph = _verified_graph(session, snapshot_id)
+    if graph["snapshot_status"] == "frozen":
+        rows = timeline_rows(session, snapshot_id, offset=offset, limit=limit + 1)
+        items = [
+            {**item, "evidence_links": _evidence_links(snapshot_id, item["evidence_ref"])}
+            for _, item in rows[:limit]
+        ]
+        return {"snapshot_id": str(snapshot_id), "items": items,
+                "next_offset": offset + limit if len(rows) > limit else None}
     batches = [UUID(value) for value in snapshot.details["batch_ids"]]
     occurred_at = CanonicalEvent.payload["time"]["event_time"].astext
     # Canonical times are UTC and have no insignificant trailing fractional zeros.
@@ -141,7 +162,7 @@ def timeline(snapshot_id: UUID, session: Database, limit: PageLimit = 50, offset
 @router.get("/{snapshot_id}/graph")
 def case_graph(snapshot_id: UUID, session: Database) -> dict:
     """Read the nodes, edges and navigable evidence of a saved graph."""
-    graph = graph_snapshot(session, snapshot_id)
+    graph = _verified_graph(session, snapshot_id)
     if graph is None:
         raise HTTPException(status_code=404, detail="Case snapshot not found")
     return {
@@ -192,26 +213,53 @@ def _evidence_record(session: Session, snapshot: GraphSnapshot, ref: str) -> dic
 
 
 def _read_evidence(session: Session, snapshot_id: UUID, ref: str) -> tuple[dict, bytes | None]:
-    record = _evidence_record(session, _case(session, snapshot_id), ref)
-    catalog, _ = inspect_evidence(session, ref, expected_bytes=record["sha256"], actor="api")
-    try:
-        raw = (
-            export_graph_scenario(session, snapshot_id) if record["kind"] == "scenario"
-            else export_evidence(session, UUID(record["event_id"])) if record["kind"] == "event"
-            else export_evidence_ref(session, ref)
-        )
-    except EvidenceIntegrityError:
-        raw, status = None, "failed"
+    snapshot = _case(session, snapshot_id)
+    graph = _verified_graph(session, snapshot_id)
+    frozen = next((item for item in graph.get("input_manifest", {}).get("evidence_index", [])
+                   if item["evidence_ref"] == ref), None)
+    if snapshot.snapshot_sha256 and frozen is None:
+        raise HTTPException(status_code=404, detail="Evidence not found in case")
+    if frozen:
+        record = next((item for item in graph["evidence"] if item["evidence_ref"] == ref), None)
+        if record is None:
+            if ref.startswith("scenario:"):
+                record = {"kind": "scenario", **graph["scenario"]}
+            else:
+                origin = frozen["origin"] or {}
+                record = {
+                    "kind": "event" if frozen["disposition"] == "accepted" else "source_row",
+                    "evidence_ref": ref, "event_id": frozen["event_id"], "sha256": frozen["byte_sha256"],
+                    **{key: origin[key] for key in ("batch_id", "line", "input_name", "connector") if key in origin},
+                }
+        catalog, raw = inspect_evidence(session, ref, expected_bytes=frozen["byte_sha256"],
+                                        expected_manifest=frozen["manifest_sha256"], actor="api")
+        if frozen["manifest_sha256"] is None or frozen["byte_sha256"] is None:
+            raw = None
+        status = ("verified" if raw is not None else
+                  "failed" if catalog and catalog["integrity"] == "mismatch" else "missing")
     else:
-        if raw is None:
-            status = "missing"
-        elif sha256(raw).hexdigest() == (record["sha256"] or "").lower():
-            status = "verified"
-        else:
+        record = _evidence_record(session, snapshot, ref)
+        catalog, _ = inspect_evidence(session, ref, expected_bytes=record["sha256"], actor="api")
+        try:
+            if record["kind"] == "scenario":
+                raw = export_graph_scenario(session, snapshot_id)
+            elif record["kind"] == "event":
+                raw = export_evidence(session, UUID(record["event_id"]))
+            else:
+                raw = export_evidence_ref(session, ref)
+        except EvidenceIntegrityError:
             raw, status = None, "failed"
-    if catalog and catalog["integrity"] != "verified":
-        raw, status = None, "failed" if catalog["integrity"] == "mismatch" else "missing"
-    return {**record, "integrity_status": status, "catalog": catalog, "links": _evidence_links(snapshot_id, ref)}, raw
+        else:
+            if raw is None:
+                status = "missing"
+            elif sha256(raw).hexdigest() == (record["sha256"] or "").lower():
+                status = "verified"
+            else:
+                raw, status = None, "failed"
+        if catalog and catalog["integrity"] != "verified":
+            raw, status = None, "failed" if catalog["integrity"] == "mismatch" else "missing"
+    return {**record, "integrity_status": status, "catalog": catalog, "at_build": frozen,
+            "links": _evidence_links(snapshot_id, ref)}, raw
 
 
 @router.get("/{snapshot_id}/evidence/{evidence_ref}", responses={404: {"description": "Case or evidence not found"}})
