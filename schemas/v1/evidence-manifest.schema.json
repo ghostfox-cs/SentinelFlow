@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SentinelFlow evidence manifest 1.0.0",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "evidence_ref",
+    "kind",
+    "disposition",
+    "origin",
+    "event_id",
+    "conflicts_with_ref",
+    "byte_sha256",
+    "size_bytes",
+    "digest_origin"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "evidence_ref": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:[1-9][0-9]*|scenario:sha256:[0-9a-f]{64})$"
+    },
+    "kind": {
+      "enum": [
+        "source_row",
+        "scenario"
+      ]
+    },
+    "disposition": {
+      "enum": [
+        "accepted",
+        "duplicate",
+        "conflict",
+        "scenario"
+      ]
+    },
+    "origin": {
+      "type": "object",
+      "required": [
+        "input_name",
+        "at"
+      ],
+      "properties": {
+        "input_name": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "batch_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "connector": {
+          "enum": [
+            "psl",
+            "wazuh"
+          ]
+        },
+        "source_event_id": {
+          "type": "string"
+        },
+        "source_instance_id": {
+          "type": "string"
+        },
+        "source_event_type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "event_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "conflicts_with_ref": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:[1-9][0-9]*|scenario:sha256:[0-9a-f]{64})$"
+    },
+    "byte_sha256": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      ]
+    },
+    "size_bytes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "digest_origin": {
+      "enum": [
+        "canonical_at_ingest",
+        "first_observed_at_migration",
+        "unavailable",
+        "at_ingest",
+        "scenario_reference"
+      ]
+    },
+    "content_sha256": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "source_row"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "content_sha256"
+        ],
+        "properties": {
+          "disposition": {
+            "enum": [
+              "accepted",
+              "duplicate",
+              "conflict"
+            ]
+          },
+          "origin": {
+            "required": [
+              "batch_id",
+              "line",
+              "connector",
+              "source_event_id",
+              "source_instance_id",
+              "source_event_type"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "disposition": {
+            "const": "scenario"
+          },
+          "event_id": {
+            "type": "null"
+          },
+          "conflicts_with_ref": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "disposition": {
+            "const": "conflict"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "conflicts_with_ref": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "conflicts_with_ref": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ]
+}

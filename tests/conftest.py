@@ -12,7 +12,7 @@ from sentinelflow.database import make_engine
 
 
 @pytest.fixture
-def postgres_url():
+def postgres_url(request):
     value = os.environ.get("SENTINELFLOW_TEST_DATABASE_URL")
     if not value:
         pytest.skip("Set SENTINELFLOW_TEST_DATABASE_URL for PostgreSQL integration tests")
@@ -24,7 +24,7 @@ def postgres_url():
     try:
         with pytest.MonkeyPatch.context() as patch:
             patch.setenv("SENTINELFLOW_DATABASE_URL", url.render_as_string(hide_password=False))
-            command.upgrade(Config(str(ROOT / "alembic.ini")), "head")
+            command.upgrade(Config(str(ROOT / "alembic.ini")), getattr(request, "param", "head"))
         yield url
     finally:
         with engine.begin() as connection:

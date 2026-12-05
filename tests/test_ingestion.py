@@ -275,10 +275,10 @@ def test_concurrent_batches_deduplicate_overlapping_events(postgres_url):
         engine.dispose()
 
 
+@pytest.mark.parametrize("postgres_url", ["0003"], indirect=True)
 def test_0003_import_remains_readable_after_upgrade(postgres_url, monkeypatch):
     monkeypatch.setenv("SENTINELFLOW_DATABASE_URL", postgres_url.render_as_string(hide_password=False))
     config = Config(str(ROOT / "alembic.ini"))
-    command.downgrade(config, "0003")
     engine = make_engine(postgres_url)
     batch_id = uuid4()
     source = _read_rows(REFERENCE_CASE / "psl.jsonl")[0]
@@ -410,19 +410,37 @@ def test_evidence_preserves_bom_and_mixed_line_positions_and_detects_database_ch
         engine.dispose()
 
 
+@pytest.mark.parametrize("postgres_url", ["0004"], indirect=True)
 def test_evidence_upgrade_links_task05_events_and_empty_batches_do_not_pass(postgres_url, monkeypatch):
     monkeypatch.setenv("SENTINELFLOW_DATABASE_URL", postgres_url.render_as_string(hide_password=False))
     config = Config(str(ROOT / "alembic.ini"))
-    command.downgrade(config, "0004")
     engine = make_engine(postgres_url)
     sessions = make_session_factory(engine)
     source = (REFERENCE_CASE / "psl.jsonl").read_bytes().splitlines(keepends=True)
     try:
         with sessions.begin() as session:
-            existing = ingestion.stage_import(session, "psl", source, "task05.jsonl")
-            batch_id = UUID(existing["batch_id"])
-            for event in session.scalars(select(CanonicalEvent)):
-                event.payload = {**event.payload, "evidence_refs": []}
+            from datetime import UTC, datetime
+            from sentinelflow.connectors import validate_psl
+            from sentinelflow.normalization import normalize_event, source_event_uuid
+            from sentinelflow.serialization import json_line, source_line_bytes
+            batch_id = uuid4()
+            at = datetime.now(UTC)
+            session.add(SourceImportBatch(id=batch_id, connector="psl", input_name="task05.jsonl", imported_at=at))
+            session.flush()
+            for line, raw_line in enumerate(source, 1):
+                raw = source_line_bytes(raw_line)
+                payload = json.loads(raw)
+                identity = validate_psl(payload)
+                event_id = source_event_uuid("psl", identity, payload)
+                event = normalize_event("psl", payload, identity, event_id, batch_id, line, raw, at)
+                event["evidence_refs"] = []
+                session.add(CanonicalEvent(id=event_id, origin_batch_id=batch_id, origin_line_number=line,
+                                           source_payload_sha256=sha256(json_line(payload)).hexdigest(), payload=event))
+                session.flush()
+                session.add(SourceImportRow(batch_id=batch_id, line_number=line, status="accepted",
+                                            source_event_id=identity.event_id, source_instance_id=identity.instance_id,
+                                            source_event_type=identity.event_type, canonical_event_id=event_id,
+                                            raw_bytes=raw, payload=payload))
         command.upgrade(config, "head")
         command.check(config)
         with sessions.begin() as session:

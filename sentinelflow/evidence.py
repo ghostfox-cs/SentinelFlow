@@ -6,10 +6,14 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, insert, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from sentinelflow.models import CanonicalEvent, EvidenceVerification, SourceImportBatch, SourceImportRow
+from sentinelflow.evidence_manifest import manifest_digest, scenario_manifest, source_manifest
+from sentinelflow.models import (
+    CanonicalEvent, EvidenceAudit, EvidenceRecord, EvidenceVerification, SourceImportBatch, SourceImportRow,
+)
 from sentinelflow.serialization import source_line_bytes, timestamp
 
 DIGEST = re.compile(r"[0-9a-fA-F]{64}")
@@ -101,7 +105,7 @@ def evidence_manifest(session: Session, batch_id: UUID) -> dict | None:
     if batch is None:
         return None
     records = [_reference(event, row) for event, row in batch_origins(session, batch.id)]
-    return _manifest(batch, records)
+    return {**_manifest(batch, records), "catalog": _batch_catalog(session, batch_id)}
 
 
 def _check_bytes(raw: bytes | None, expected: str | None) -> dict:
@@ -155,15 +159,26 @@ def verify_evidence(
         records.append(record)
 
     results = _manifest(batch, records)
+    run_id = uuid4()
+    results["catalog"] = [
+        inspect_evidence(session, entry.evidence_ref, actor="cli", request_id=str(run_id))[0]
+        for entry in _catalog_rows(session, batch_id)
+    ]
+    by_ref = {item["evidence_ref"]: item for item in results["catalog"]}
+    for record in records:
+        item = by_ref.get(record["evidence_id"])
+        if item is not None:
+            record["verified"] = record["verified"] and item["integrity"] == "verified"
+    catalog_failed = any(item["integrity"] != "verified" for item in results["catalog"])
     verified = sum(record["verified"] for record in records)
     failed = len(records) - verified
     results.update(
         compared_file=source_name,
-        status="empty" if not records else "failed" if failed else "passed",
+        status="failed" if failed or (records and catalog_failed) else "empty" if not records else "passed",
         verified=verified,
         failed=failed,
     )
-    run = EvidenceVerification(id=uuid4(), batch_id=batch.id, checked_at=datetime.now(UTC), results=results)
+    run = EvidenceVerification(id=run_id, batch_id=batch.id, checked_at=datetime.now(UTC), results=results)
     session.add(run)
     return _verification_report(run)
 
@@ -179,13 +194,197 @@ def export_evidence(session: Session, event_id: UUID) -> bytes | None:
     ).one_or_none()
     if origin is None:
         return None
-    return verified_source_bytes(*origin)
+    return verified_source_bytes(session, *origin)
 
 
-def verified_source_bytes(event: CanonicalEvent, row: SourceImportRow | None) -> bytes:
+def verified_source_bytes(session: Session, event: CanonicalEvent, row: SourceImportRow | None) -> bytes:
     reference = _reference(event, row)
     raw = row.raw_bytes if row else None
     check = _check_bytes(raw, reference["expected_sha256"])
     if raw is None or reference["link_status"] != "linked" or check["status"] != "verified":
         raise EvidenceIntegrityError("Source evidence failed verification")
+    return export_evidence_ref(session, reference["evidence_id"])
+
+
+def _catalog_rows(session, batch_id):
+    return session.scalars(select(EvidenceRecord).where(EvidenceRecord.batch_id == batch_id)
+                           .order_by(EvidenceRecord.line_number))
+
+
+def _batch_catalog(session, batch_id):
+    return [{**entry.manifest, "manifest_sha256": entry.manifest_sha256, "availability": entry.availability}
+            for entry in _catalog_rows(session, batch_id)]
+
+
+def stage_source_evidence(session, batch, line, row, *, conflicts_with_ref):
+    raw = row["raw_bytes"]
+    manifest, availability = source_manifest(batch, line, row, raw, conflict_ref=conflicts_with_ref)
+    # An explicit purge covers repeat observations of the same logical source payload.
+    retired = session.scalar(select(EvidenceRecord.evidence_ref).where(
+        EvidenceRecord.event_id == row["canonical_event_id"],
+        EvidenceRecord.manifest["content_sha256"].astext == manifest["content_sha256"],
+        EvidenceRecord.availability == "purged",
+    ).limit(1))
+    if retired is not None:
+        row.update(raw_bytes=None, payload=None)
+        availability = "purged"
+    session.execute(insert(EvidenceRecord).values(
+        evidence_ref=manifest["evidence_ref"], batch_id=batch.id, line_number=line,
+        event_id=row["canonical_event_id"], manifest=manifest,
+        manifest_sha256=manifest_digest(manifest), availability=availability, hold=False,
+    ))
+
+
+def stage_scenario_evidence(session, ref, input_name, raw):
+    manifest = scenario_manifest(ref, input_name, raw, datetime.now(UTC))
+    session.execute(pg_insert(EvidenceRecord).values(
+        evidence_ref=ref, manifest=manifest, manifest_sha256=manifest_digest(manifest),
+        availability="retained", hold=False, scenario_bytes=raw,
+    ).on_conflict_do_nothing(index_elements=[EvidenceRecord.evidence_ref]))
+
+
+def _audit(session, record, action, actor, reason, result, request_id):
+    session.add(EvidenceAudit(
+        id=uuid4(), evidence_ref=record.evidence_ref, at=datetime.now(UTC),
+        action=action, actor=actor, reason=reason, result=result, request_id=request_id,
+    ))
+
+
+def inspect_evidence(session, ref, *, expected_manifest=None, expected_bytes=None,
+                     actor=None, request_id=None):
+    record = session.get(EvidenceRecord, ref, with_for_update={"read": True}, populate_existing=True)
+    if record is None:
+        return None, None
+    manifest = record.manifest
+    raw = None
+    actual = None
+    origin = manifest.get("origin") or {}
+    manifest_valid = (
+        manifest_digest(manifest) == record.manifest_sha256
+        and (expected_manifest is None or expected_manifest == record.manifest_sha256)
+        and manifest.get("evidence_ref") == record.evidence_ref
+        and manifest.get("event_id") == (str(record.event_id) if record.event_id else None)
+        and origin.get("batch_id") == (str(record.batch_id) if record.batch_id else None)
+        and origin.get("line") == record.line_number
+    )
+    if not manifest_valid:
+        integrity, reason = "mismatch", "manifest_digest_mismatch"
+    elif record.availability != "retained":
+        integrity, reason = "unavailable", record.availability
+    else:
+        raw = record.scenario_bytes
+        if record.batch_id is not None:
+            row, batch = session.execute(
+                select(SourceImportRow, SourceImportBatch)
+                .join(SourceImportBatch, SourceImportBatch.id == SourceImportRow.batch_id)
+                .where(SourceImportRow.batch_id == record.batch_id, SourceImportRow.line_number == record.line_number)
+            ).one()
+            if (origin["connector"], origin["input_name"], origin["at"], origin["source_event_id"],
+                origin["source_instance_id"], origin["source_event_type"], manifest["disposition"], record.event_id) != (
+                batch.connector, batch.input_name, timestamp(batch.imported_at), row.source_event_id,
+                row.source_instance_id, row.source_event_type, row.status, row.canonical_event_id,
+            ):
+                integrity, reason = "mismatch", "manifest_origin_mismatch"
+                raw = None
+            else:
+                raw = row.raw_bytes
+                integrity, reason = _check_catalog_bytes(raw, manifest, expected_bytes)
+        else:
+            integrity, reason = _check_catalog_bytes(raw, manifest, expected_bytes)
+        actual = sha256(raw).hexdigest() if raw is not None else None
+    result = {"integrity": integrity, "reason": reason, "actual_sha256": actual}
+    details = {
+        **manifest, "manifest_sha256": record.manifest_sha256, "availability": record.availability,
+        "retention_until": timestamp(record.retention_until) if record.retention_until else None,
+        "hold": record.hold, **result,
+    }
+    if actor is not None:
+        _audit(session, record, "verify", actor, "Evidence integrity check", result, request_id or str(uuid4()))
+    return details, raw if integrity == "verified" else None
+
+
+def _check_catalog_bytes(raw, manifest, expected_bytes):
+    if raw is None:
+        return "unavailable", "storage_missing"
+    expected = manifest["byte_sha256"]
+    if (len(raw) != manifest["size_bytes"] or sha256(raw).hexdigest() != expected
+            or (expected_bytes is not None and expected != expected_bytes)):
+        return "mismatch", "byte_digest_mismatch"
+    return "verified", None
+
+
+def export_evidence_ref(session, ref):
+    details, raw = inspect_evidence(session, ref)
+    if details is not None and raw is None:
+        raise EvidenceIntegrityError(details["reason"])
     return raw
+
+
+def catalog_detail(session, ref):
+    return inspect_evidence(session, ref, actor="cli")[0]
+
+
+def lifecycle_audit(session, ref):
+    if session.get(EvidenceRecord, ref) is None:
+        return None
+    return {"evidence_ref": ref, "records": [
+        {"at": timestamp(entry.at), "actor": entry.actor, "action": entry.action,
+         "reason": entry.reason, "result": entry.result, "request_id": entry.request_id}
+        for entry in session.scalars(select(EvidenceAudit).where(EvidenceAudit.evidence_ref == ref)
+                                     .order_by(EvidenceAudit.at, EvidenceAudit.id))
+    ]}
+
+
+def change_evidence(session, ref, action, *, actor, reason, retention_until=None, backup_expires_at=None):
+    if not actor.strip() or not reason.strip():
+        raise EvidenceIntegrityError("An actor and reason are required")
+    # Serialize purges with ingestion, including the duplicate lookup.
+    session.execute(text("LOCK TABLE canonical_events IN SHARE ROW EXCLUSIVE MODE"))
+    record = session.get(EvidenceRecord, ref, with_for_update=True)
+    if record is None:
+        return None
+    records = [record]
+    now = datetime.now(UTC)
+    if action == "purge":
+        content = record.manifest.get("content_sha256")
+        if record.event_id and content:
+            records = list(session.scalars(select(EvidenceRecord).where(
+                EvidenceRecord.event_id == record.event_id,
+                EvidenceRecord.manifest["content_sha256"].astext == content,
+            ).order_by(EvidenceRecord.evidence_ref).with_for_update()))
+        blocked = any(item.hold or (item.retention_until and item.retention_until > now) for item in records)
+    elif action in {"restrict", "restore"}:
+        blocked = record.availability != {"restrict": "retained", "restore": "restricted"}[action]
+    else:
+        blocked = False
+
+    request_id = str(uuid4())
+    if blocked:
+        outcome = {"status": "denied", "availability": record.availability}
+        _audit(session, record, action, actor, reason, outcome, request_id)
+        return {**outcome, "request_id": request_id}
+
+    for item in records:
+        if action == "purge":
+            if item.batch_id is not None:
+                row = session.get(SourceImportRow, (item.batch_id, item.line_number))
+                row.raw_bytes = row.payload = None
+            item.scenario_bytes = None
+            item.availability = "purged"
+        elif action == "restrict":
+            item.availability = "restricted"
+        elif action == "restore":
+            item.availability = "retained"
+        elif action == "retention":
+            item.retention_until = retention_until
+        elif action in {"hold", "release"}:
+            item.hold = action == "hold"
+        else:
+            raise ValueError("Unsupported lifecycle action")
+        outcome = {"status": "applied", "availability": item.availability, "hold": item.hold,
+                   "retention_until": timestamp(item.retention_until) if item.retention_until else None}
+        if action == "purge":
+            outcome["backup_expires_at"] = timestamp(backup_expires_at) if backup_expires_at else None
+        _audit(session, item, action, actor, reason, outcome, request_id)
+    session.flush()
+    return {"status": "applied", "evidence_ref": ref, "affected": len(records), "request_id": request_id}

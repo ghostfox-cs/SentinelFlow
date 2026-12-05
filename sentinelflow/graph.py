@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from sentinelflow.entities import Scenario, resolve_entities
-from sentinelflow.evidence import EvidenceIntegrityError
+from sentinelflow.evidence import export_evidence_ref, stage_scenario_evidence
 from sentinelflow.models import GraphEdge, GraphEdgeEvidence, GraphNode, GraphSnapshot
 from sentinelflow.serialization import json_line, timestamp
 
@@ -168,13 +168,14 @@ def build_graph(session: Session, batch_ids: list[UUID], scenario: Scenario | No
     report = resolve_entities(session, batch_ids, scenario)
     if report is None:
         return None
+    if scenario:
+        stage_scenario_evidence(session, scenario.evidence_ref, scenario.input_name, scenario.raw)
     graph = _build(report, scenario)
     snapshot_id = _content_id("graph-snapshot", graph)
     details = {key: value for key, value in graph.items() if key not in {"nodes", "edges", "evidence"}}
     created = session.scalar(
         pg_insert(GraphSnapshot).values(
             id=snapshot_id, created_at=datetime.now(UTC), details=details,
-            scenario_bytes=scenario.raw if scenario else None,
         ).on_conflict_do_nothing(index_elements=[GraphSnapshot.id]).returning(GraphSnapshot.id)
     )
     if created is not None:
@@ -233,9 +234,6 @@ def graph_snapshot(session: Session, snapshot_id: UUID) -> dict | None:
 
 def export_graph_scenario(session: Session, snapshot_id: UUID) -> bytes | None:
     snapshot = session.get(GraphSnapshot, snapshot_id)
-    if snapshot is None or snapshot.scenario_bytes is None:
+    if snapshot is None or snapshot.details["scenario"] is None:
         return None
-    raw = snapshot.scenario_bytes
-    if sha256(raw).hexdigest() != snapshot.details["scenario"]["sha256"]:
-        raise EvidenceIntegrityError("Stored graph scenario failed verification")
-    return raw
+    return export_evidence_ref(session, snapshot.details["scenario"]["evidence_ref"])
