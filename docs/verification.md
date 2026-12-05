@@ -128,15 +128,17 @@ The no-access and scanner cases validated the distinction between an observed re
 
 The acceptance script replays one live synthetic activity through the loopback service, imports its exported JSONL, builds a case graph, follows evidence through the investigation API, and scores Benchmark v0.1. The benchmark file and batch digests are captured in the generated report. See the [pre-acceptance commands](../README.md#端到端预验收).
 
+The hosted run checked out revision `123acebe903402fc0e83a86d5bffd668eaca5fa99a0e390e3e379d20211806ca` and deployed an isolated Compose project on Ubuntu. PostgreSQL and the app reached healthy status. The archived acceptance report reached `complete`, and the test report recorded 30 passing tests. See [workflow run 1](https://github.com/ghostfox-cs/SentinelFlow/actions/runs/47553597668) and the [acceptance artifact](https://github.com/ghostfox-cs/SentinelFlow/actions/runs/47553597668/artifacts/15946603845).
+
 | Gate | Observed result |
 |---|---|
 | G1 Lab | Two replays returned byte-identical exports and counts. PSL and Wazuh exports contained 5 and 2 rows. Cross-origin replay returned HTTP `403`. |
 | G2 Ingestion | All 7 live exports normalized and passed the canonical schema. All 7 repeats linked to the original IDs and added zero events. The benchmark also exercised conflicting IDs and invalid timestamps. |
 | G3 Graph | The live graph contained all 7 relationships. The benchmark measured 83 entity and 76 relationship true positives, with zero false positives or negatives. |
 | G4 Provenance | The API returned 7 original event rows and 1 original scenario, all byte-exact and hash-verified. Changing one input line caused a recorded hash mismatch. |
-| G5 Reproducibility | The functional demo and all 12 benchmark cases passed on a fresh PostgreSQL 16.2 database and loopback Uvicorn. The Docker deployment check is tracked separately. |
+| G5 Reproducibility | A clean hosted Docker Compose build, rollout and readiness check passed. All 30 tests and all 12 benchmark cases passed, including one complete case, one partial case and ten negative cases. |
 
-The local executor's Docker check returned `socket: operation not permitted` when connecting to the daemon. The Phase 1 Acceptance workflow runs the same demo and the automated tests after a clean Compose deployment, and retains the reports and service logs as a workflow artifact.
+The local run also passed with loopback Uvicorn and a fresh PostgreSQL 16.2 database. The local executor returned `socket: operation not permitted` when connecting to its Docker daemon, so the Docker result comes from the hosted run.
 
 [psl-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/psl.jsonl
 [terminal-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/terminal.jsonl
