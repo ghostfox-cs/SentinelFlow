@@ -1,0 +1,28 @@
+# Phase 1 architecture
+
+SentinelFlow Phase 1 builds the cross-layer evidence foundation. The first case combines an offline awareness exercise with synthetic endpoint telemetry. Phase 1 uses a modular monolith with FastAPI, SQLAlchemy, Alembic and PostgreSQL. Pydantic handles application validation, JSON Schema Draft 2020-12 defines the shared contracts, and Docker Compose runs the local stack.
+
+## Data flow and implementation status
+
+| Step | Status | Responsibility |
+|---|---|---|
+| Offline simulation | Task 03 implemented | A loopback lab creates an activity, records inbox and training actions for a fixed synthetic recipient, and replays two synthetic endpoint observations. Each activity has separate PSL and terminal JSONL exports. |
+| Source validation and staging | Task 04 implemented | Local Wazuh/Sysmon and PSL connectors validate source objects and stage accepted JSON in PostgreSQL with per-line import outcomes. |
+| Canonical normalization | Planned | Preserve source identity and occurrence time, map to Canonical Event v1.0.0, report partial mappings and handle duplicate records and identity conflicts. |
+| Raw evidence capture | Planned | Preserve captured bytes with media type, encoding, collection metadata and a SHA-256 digest. Quarantine invalid records with their evidence references. |
+| Entity resolution | Planned | Resolve scope-aware references for users, hosts, addresses, domains, URLs, files and processes. Leave ambiguous matches unresolved. |
+| Evidence graph and API | Planned | Build evidence-backed relationships and expose incident-scoped events, entities, evidence, timelines, graph relationships and source health. |
+
+Task 04 retains the input filename, physical line and native identifiers. Exact-byte verification and provenance requirements are defined in the [data contracts](data-contracts.md). Source health should surface missing or delayed telemetry as a coverage gap.
+
+## Contract-first decision
+
+ADR-0001 was accepted on 2026-12-05. PSL and Wazuh/Sysmon use different identities, timestamps and payload structures. The project freezes reviewed producer and canonical schemas before implementing connectors, so each connector can map explicitly to shared contracts. Normalized records reference retained source material. Graph relationships carry evidence or a documented derivation. Any change to frozen contract semantics requires a major version.
+
+## Trust boundaries
+
+- Treat logs, email content, URLs, command lines and enrichment data as untrusted input. Telemetry stays data throughout processing.
+- Enforce permissions through deterministic application controls. Keep secrets out of schemas, fixtures, logs and Git.
+- Limit PSL to local or explicitly approved awareness exercises. The in-app inbox uses pseudonymous identifiers and the `authorized_test_sink` environment. Training-page access is recorded with an unknown classification.
+
+The Phase 1 scope ends at queryable evidence. The hypothesis engine, adaptive collection, multi-agent orchestration, model training, automated response, full SOC dashboard and broad SIEM coverage are outside this phase.
