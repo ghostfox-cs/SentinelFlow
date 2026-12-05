@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0.0",
+  "evidence_ref": "a3fdccca-3a28-40ee-a46c-13ec4083e562:1",
+  "kind": "source_row",
+  "disposition": "accepted",
+  "origin": {
+    "batch_id": "a3fdccca-3a28-40ee-a46c-13ec4083e562",
+    "line": 1,
+    "input_name": "sample.jsonl",
+    "connector": "wazuh",
+    "at": "2026-12-05T12:00:00Z",
+    "source_event_id": "observed-1",
+    "source_instance_id": "manager-1",
+    "source_event_type": "1"
+  },
+  "event_id": "79beee85-0a22-447e-97bd-ee9729f638ec",
+  "conflicts_with_ref": null,
+  "byte_sha256": "0101010101010101010101010101010101010101010101010101010101010101",
+  "size_bytes": 42,
+  "digest_origin": "at_ingest",
+  "content_sha256": "abababababababababababababababababababababababababababababababab"
+}

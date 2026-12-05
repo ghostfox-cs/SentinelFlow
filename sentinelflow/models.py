@@ -45,7 +45,7 @@ class SourceImportRow(Base):
     __table_args__ = (
         CheckConstraint("line_number > 0", name="ck_source_import_positive_line"),
         CheckConstraint(
-            "((status IN ('accepted', 'duplicate', 'conflict') AND payload IS NOT NULL "
+            "((status IN ('accepted', 'duplicate', 'conflict') "
             "AND source_event_id IS NOT NULL AND source_instance_id IS NOT NULL "
             "AND source_event_type IS NOT NULL "
             "AND ((status = 'accepted' AND error_code IS NULL AND reason IS NULL) OR "
@@ -56,7 +56,8 @@ class SourceImportRow(Base):
             "(status = 'rejected' AND payload IS NULL AND source_event_id IS NULL "
             "AND source_instance_id IS NULL AND source_event_type IS NULL "
             "AND canonical_event_id IS NULL AND error_code IS NOT NULL AND reason IS NOT NULL)) "
-            "AND ((canonical_event_id IS NULL) = (raw_bytes IS NULL))",
+            "AND (raw_bytes IS NULL OR (canonical_event_id IS NOT NULL AND payload IS NOT NULL)) "
+            "AND (canonical_event_id IS NULL OR ((raw_bytes IS NULL) = (payload IS NULL)))",
             name="ck_source_import_row_outcome",
         ),
     )
@@ -157,3 +158,46 @@ class GraphEdgeEvidence(Base):
     evidence_ref: Mapped[str] = mapped_column(String(256), primary_key=True)
     event_id: Mapped[UUID | None] = mapped_column(ForeignKey("canonical_events.id"))
     details: Mapped[dict] = mapped_column(JSONB)
+
+
+class EvidenceRecord(Base):
+    __tablename__ = "evidence_catalog"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["batch_id", "line_number"], ["source_import_rows.batch_id", "source_import_rows.line_number"],
+            deferrable=True, initially="DEFERRED",
+        ),
+        CheckConstraint(
+            "availability IN ('retained','restricted','purged','legacy_unavailable')",
+            name="ck_evidence_availability",
+        ),
+        CheckConstraint(
+            "(batch_id IS NULL AND line_number IS NULL AND event_id IS NULL) OR "
+            "(batch_id IS NOT NULL AND line_number IS NOT NULL AND scenario_bytes IS NULL)",
+            name="ck_evidence_storage",
+        ),
+    )
+
+    evidence_ref: Mapped[str] = mapped_column(String(256), primary_key=True)
+    batch_id: Mapped[UUID | None] = mapped_column(index=True)
+    line_number: Mapped[int | None]
+    event_id: Mapped[UUID | None] = mapped_column(ForeignKey("canonical_events.id"), index=True)
+    manifest: Mapped[dict] = mapped_column(JSONB)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    availability: Mapped[str] = mapped_column(String(24))
+    retention_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    hold: Mapped[bool]
+    scenario_bytes: Mapped[bytes | None] = mapped_column(LargeBinary)
+
+
+class EvidenceAudit(Base):
+    __tablename__ = "evidence_audit"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    evidence_ref: Mapped[str] = mapped_column(ForeignKey("evidence_catalog.evidence_ref"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    actor: Mapped[str] = mapped_column(Text)
+    action: Mapped[str] = mapped_column(String(32))
+    reason: Mapped[str] = mapped_column(Text)
+    result: Mapped[dict] = mapped_column(JSONB)
+    request_id: Mapped[str] = mapped_column(String(128))

@@ -13,6 +13,7 @@ from sqlalchemy import Text, cast, insert, select, text
 from sqlalchemy.orm import Session
 
 from sentinelflow.connectors import RejectedRow, SourceIdentity, validate_psl, validate_wazuh
+from sentinelflow.evidence import stage_source_evidence
 from sentinelflow.models import CanonicalEvent, SourceImportBatch, SourceImportRow
 from sentinelflow.normalization import normalize_event, source_event_uuid
 from sentinelflow.serialization import json_line, source_line_bytes, timestamp
@@ -83,9 +84,8 @@ def _record_observation(
 ) -> dict:
     event_id = source_event_uuid(batch.connector, identity, payload)
     digest = sha256(json_line(payload)).hexdigest()
-    existing_digest = session.scalar(
-        select(CanonicalEvent.source_payload_sha256).where(CanonicalEvent.id == event_id)
-    )
+    existing = session.get(CanonicalEvent, event_id)
+    conflict_ref = None
     row = {
         "status": "accepted",
         "source_event_id": identity.event_id,
@@ -95,7 +95,7 @@ def _record_observation(
         "canonical_event_id": event_id,
         "raw_bytes": raw,
     }
-    if existing_digest is None:
+    if existing is None:
         event = normalize_event(
             batch.connector, payload, identity, event_id, batch.id,
             number, raw, batch.imported_at,
@@ -104,14 +104,16 @@ def _record_observation(
             id=event_id, origin_batch_id=batch.id, origin_line_number=number,
             source_payload_sha256=digest, payload=event,
         ))
-    elif existing_digest == digest:
+    elif existing.source_payload_sha256 == digest:
         row["status"] = "duplicate"
     else:
+        conflict_ref = f"{existing.origin_batch_id}:{existing.origin_line_number}"
         row.update(
             status="conflict",
             error_code="source_identity_conflict",
             reason="This source identity already has a different payload. The original event was retained.",
         )
+    stage_source_evidence(session, batch, number, row, conflicts_with_ref=conflict_ref)
     return row
 
 

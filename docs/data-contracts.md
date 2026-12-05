@@ -179,3 +179,32 @@ The [awareness-001 case](../fixtures/contracts/cases/awareness-001/) is shared b
 | `expected.json` | Six labeled entities, seven supported relationships and examples of unsupported relationships |
 
 The validator checks exact UTF-8 source-line SHA-256 values excluding the delimiter, one-based line references, source identities and annotation references. The case uses the outer Wazuh alert ID and Sysmon occurrence time, with the manager timestamp retained in the source alert. The access classification is `unknown`. Human attribution, causal execution and DNS resolution remain unverified. See the [verification record](verification.md) for the runtime replay and import results.
+
+## Evidence manifest v1.0.0
+
+The catalog uses the physical line reference `<batch UUID>:<line>` and the
+content-addressed scenario reference `scenario:sha256:<hex>`. A conflict links
+back to the accepted observation. Source bytes exclude only the LF or CRLF
+delimiter, retain the initial BOM, and are never reconstructed from JSON.
+Scenario references cover the complete original file.
+
+`manifest_sha256` hashes the ASCII domain prefix
+`sentinelflow:evidence:1.0.0\n` followed by the manifest JSON. The JSON uses
+sorted keys, ASCII escapes, Python's JSON separators, explicit nulls, and one
+trailing LF. The manifest excludes policy state and audit data. The independent
+`byte_sha256` covers the retained bytes, and the source-only `content_sha256`
+identifies equivalent native documents for deduplication and retirement.
+
+Migration 0007 uses the canonical digest for accepted historical observations.
+Other retained source observations record their first observed digest in the
+migration audit. A staged 0003 row retains its decoded historical payload and
+has availability `legacy_unavailable`. That payload cannot serve as byte-exact
+evidence. Reimporting an original file creates a new chain for those rows.
+
+Use `evidence-detail REF`, `export-evidence-ref REF`, and `evidence-audit REF`
+with the existing CLI. An operator can use
+`evidence-lifecycle REF restrict|restore|hold|release|retention|purge --actor OPERATOR --reason REASON`.
+Set retention with `--retention-until` and record the independently managed
+backup expiration with `--backup-expires-at`. There is no scheduled purge.
+Purging a native document also retires its equivalent observations under the
+same canonical event. The catalog, canonical derivatives and audit survive.

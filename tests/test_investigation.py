@@ -12,7 +12,7 @@ from sentinelflow.graph import build_graph
 from sentinelflow.ingestion import stage_import
 from sentinelflow.investigation import CASES_PATH
 from sentinelflow.main import create_app
-from sentinelflow.models import CanonicalEvent, GraphSnapshot, SourceImportRow
+from sentinelflow.models import EvidenceRecord, CanonicalEvent, GraphSnapshot, SourceImportRow
 from sentinelflow.replay import REFERENCE_CASE
 from sentinelflow.serialization import json_line
 
@@ -159,7 +159,7 @@ def test_evidence_bytes_fail_closed_on_changed_event_or_scenario(investigator):
             **event.payload,
             "raw_event": {**event.payload["raw_event"], "payload_sha256": sha256(source_row.raw_bytes).hexdigest()},
         }
-        session.get(GraphSnapshot, UUID(graph["snapshot_id"])).scenario_bytes = b"modified scenario"
+        session.get(EvidenceRecord, scenario_item["evidence_ref"]).scenario_bytes = b"modified scenario"
 
     for item in (event_item, scenario_item):
         path = f"{CASES_PATH}/{graph['snapshot_id']}/evidence/{item['evidence_ref']}"

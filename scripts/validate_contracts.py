@@ -13,6 +13,7 @@ from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS = {
     "canonical": ROOT / "schemas/v1/canonical-event.schema.json",
+    "evidence": ROOT / "schemas/v1/evidence-manifest.schema.json",
     "phishing": ROOT / "schemas/v1/phishing-simulation-event.schema.json",
 }
 FIXTURES = ROOT / "fixtures/contracts"

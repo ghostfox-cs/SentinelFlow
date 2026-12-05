@@ -6,14 +6,15 @@ from hashlib import sha256
 from typing import Annotated
 from uuid import UUID
 
+from fastapi.responses import JSONResponse
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from sqlalchemy import Text, cast, func, select
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
-from sentinelflow.evidence import EvidenceIntegrityError, export_evidence
+from sentinelflow.evidence import EvidenceIntegrityError, export_evidence, export_evidence_ref, inspect_evidence
 from sentinelflow.graph import export_graph_scenario, graph_snapshot
-from sentinelflow.models import CanonicalEvent, GraphEdgeEvidence, GraphNode, GraphSnapshot, SourceImportBatch
+from sentinelflow.models import EvidenceRecord, CanonicalEvent, GraphEdgeEvidence, GraphNode, GraphSnapshot, SourceImportBatch
 from sentinelflow.serialization import timestamp
 from sentinelflow.web import Database
 
@@ -184,15 +185,20 @@ def _evidence_record(session: Session, snapshot: GraphSnapshot, ref: str) -> dic
                     "batch_id": batch_id, "line": row.origin_line_number,
                     "input_name": row.input_name, "connector": row.connector, "sha256": row.sha256,
                 }
+            entry = session.get(EvidenceRecord, ref)
+            if entry is not None and entry.batch_id == UUID(batch_id) and entry.line_number == int(line):
+                return {"kind": "source_row", "evidence_ref": ref, "sha256": entry.manifest["byte_sha256"]}
     raise HTTPException(status_code=404, detail="Evidence not found in case")
 
 
 def _read_evidence(session: Session, snapshot_id: UUID, ref: str) -> tuple[dict, bytes | None]:
     record = _evidence_record(session, _case(session, snapshot_id), ref)
+    catalog, _ = inspect_evidence(session, ref, expected_bytes=record["sha256"], actor="api")
     try:
         raw = (
             export_graph_scenario(session, snapshot_id) if record["kind"] == "scenario"
-            else export_evidence(session, UUID(record["event_id"]))
+            else export_evidence(session, UUID(record["event_id"])) if record["kind"] == "event"
+            else export_evidence_ref(session, ref)
         )
     except EvidenceIntegrityError:
         raw, status = None, "failed"
@@ -203,7 +209,9 @@ def _read_evidence(session: Session, snapshot_id: UUID, ref: str) -> tuple[dict,
             status = "verified"
         else:
             raw, status = None, "failed"
-    return {**record, "integrity_status": status, "links": _evidence_links(snapshot_id, ref)}, raw
+    if catalog and catalog["integrity"] != "verified":
+        raw, status = None, "failed" if catalog["integrity"] == "mismatch" else "missing"
+    return {**record, "integrity_status": status, "catalog": catalog, "links": _evidence_links(snapshot_id, ref)}, raw
 
 
 @router.get("/{snapshot_id}/evidence/{evidence_ref}", responses={404: {"description": "Case or evidence not found"}})
@@ -226,7 +234,8 @@ def evidence_raw(snapshot_id: UUID, evidence_ref: EvidenceRef, session: Database
     """Download byte-exact original evidence after verification."""
     details, raw = _read_evidence(session, snapshot_id, evidence_ref)
     if raw is None:
-        raise HTTPException(status_code=409, detail=f"Evidence integrity status: {details['integrity_status']}")
+        return JSONResponse({"detail": f"Evidence integrity status: {details['integrity_status']}"},
+                            status_code=409, headers=RESPONSE_HEADERS)
     return Response(
         content=raw, media_type="application/octet-stream",
         headers={**RESPONSE_HEADERS, "Content-Disposition": 'attachment; filename="evidence.bin"'},

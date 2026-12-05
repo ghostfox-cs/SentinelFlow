@@ -14,7 +14,7 @@ from sentinelflow.entities import read_scenario
 from sentinelflow.evidence import EvidenceIntegrityError, export_evidence
 from sentinelflow.graph import build_graph, export_graph_scenario, graph_snapshot
 from sentinelflow.ingestion import stage_import
-from sentinelflow.models import GraphEdge, GraphEdgeEvidence, GraphNode, GraphSnapshot, SourceImportRow
+from sentinelflow.models import EvidenceRecord, GraphEdge, GraphEdgeEvidence, GraphNode, GraphSnapshot, SourceImportRow
 from sentinelflow.replay import REFERENCE_CASE
 from sentinelflow.serialization import json_line
 
@@ -138,10 +138,10 @@ def test_partial_and_unverified_evidence_preserve_gaps_and_old_snapshots(session
         assert graph_snapshot(session, UUID(full["snapshot_id"])) == full
         assert build_graph(session, [psl, uuid4()], scenario) is None
 
-        session.execute(update(GraphSnapshot).where(
-            GraphSnapshot.id == UUID(full["snapshot_id"]),
+        session.execute(update(EvidenceRecord).where(
+            EvidenceRecord.evidence_ref == full["scenario"]["evidence_ref"],
         ).values(scenario_bytes=b"modified scenario"))
-        with pytest.raises(EvidenceIntegrityError, match="scenario failed verification"):
+        with pytest.raises(EvidenceIntegrityError, match="byte_digest_mismatch"):
             export_graph_scenario(session, UUID(full["snapshot_id"]))
 
 

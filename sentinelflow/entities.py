@@ -221,7 +221,7 @@ def resolve_entities(
         for canonical, row in batch_origins(session, batch.id):
             event_id = str(canonical.id)
             try:
-                raw = verified_source_bytes(canonical, row)
+                raw = verified_source_bytes(session, canonical, row)
             except EvidenceIntegrityError:
                 review.append({"reason": "unverified_source_evidence", "event_ids": [event_id]})
                 continue

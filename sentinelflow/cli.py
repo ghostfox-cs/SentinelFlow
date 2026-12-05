@@ -3,6 +3,7 @@
 import argparse
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -11,11 +12,22 @@ from sqlalchemy.exc import SQLAlchemyError
 from sentinelflow.database import database_url, make_engine, make_session_factory
 from sentinelflow.entities import ScenarioError, read_scenario, resolve_entities
 from sentinelflow.evidence import (
-    EvidenceIntegrityError, evidence_manifest, evidence_report, export_evidence, verify_evidence,
+    EvidenceIntegrityError, catalog_detail, change_evidence, evidence_manifest, evidence_report,
+    export_evidence, export_evidence_ref, lifecycle_audit, verify_evidence,
 )
 from sentinelflow.graph import build_graph, export_graph_scenario, graph_snapshot
 from sentinelflow.ingestion import CONNECTORS, export_canonical, import_report, stage_import
 from sentinelflow.serialization import json_line
+
+
+def utc_datetime(value: str) -> datetime:
+    try:
+        result = datetime.fromisoformat(value)
+        if result.tzinfo is not None:
+            return result
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("Expected a timestamp with UTC offset")
 
 
 def main() -> int:
@@ -43,6 +55,23 @@ def main() -> int:
     export = commands.add_parser("export-evidence", help="Export a verified source line as original bytes")
     export.add_argument("id", type=UUID, metavar="event_id")
     export.set_defaults(lookup=export_evidence, not_found="Canonical event not found")
+
+    for name, lookup in (
+        ("evidence-detail", catalog_detail),
+        ("export-evidence-ref", export_evidence_ref),
+        ("evidence-audit", lifecycle_audit),
+    ):
+        command = commands.add_parser(name)
+        command.add_argument("id", metavar="evidence_ref")
+        command.set_defaults(lookup=lookup, not_found="Evidence not found")
+    lifecycle = commands.add_parser("evidence-lifecycle")
+    lifecycle.add_argument("ref")
+    lifecycle.add_argument("action", choices=["restrict", "restore", "purge", "hold", "release", "retention"])
+    lifecycle.add_argument("--actor", required=True)
+    lifecycle.add_argument("--reason", required=True)
+    lifecycle.add_argument("--retention-until", type=utc_datetime)
+    lifecycle.add_argument("--backup-expires-at", type=utc_datetime)
+    lifecycle.set_defaults(not_found="Evidence not found")
 
     verify = commands.add_parser("verify-evidence", help="Verify the original evidence of a batch")
     verify.add_argument("batch_id", type=UUID)
@@ -72,6 +101,11 @@ def main() -> int:
                     scenario = read_scenario(args.scenario) if args.scenario is not None else None
                     run = build_graph if args.command == "build-graph" else resolve_entities
                     result = run(session, args.batch_ids, scenario)
+                elif args.command == "evidence-lifecycle":
+                    result = change_evidence(
+                        session, args.ref, args.action, actor=args.actor, reason=args.reason,
+                        retention_until=args.retention_until, backup_expires_at=args.backup_expires_at,
+                    )
                 elif args.command == "verify-evidence":
                     if args.file is None:
                         result = verify_evidence(session, args.batch_id)
@@ -98,11 +132,13 @@ def main() -> int:
         for event in result:
             print(json_line(event).decode("ascii"), end="")
         return 0
-    if args.command in {"export-evidence", "export-graph-scenario"}:
+    if args.command in {"export-evidence", "export-graph-scenario", "export-evidence-ref"}:
         sys.stdout.buffer.write(result)
         return 0
 
     print(json.dumps(result, indent=2))
+    if args.command == "evidence-lifecycle":
+        return int(result["status"] != "applied")
     if args.command == "verify-evidence":
         return {"passed": 0, "failed": 1, "empty": 2}[result["status"]]
     return int(args.command.startswith("ingest-") and bool(result["rejected"] or result["conflict"]))
