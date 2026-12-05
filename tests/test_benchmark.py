@@ -32,3 +32,25 @@ def test_empty_prediction_has_no_precision_denominator():
     score = score_predictions(["expected"], [])
     assert score["precision"] is None and score["precision_denominator"] == 0
     assert score["recall"] == 0 and score["fn"] == 1
+
+
+def test_hardening_fixture_lock_and_expected_case_ids():
+    from sentinelflow.benchmark_hardening import fixture_lock, load_hardening_dataset
+
+    dataset, expected, lock = load_hardening_dataset()
+    assert lock == fixture_lock()
+    assert dataset["version"] == "0.1.1" and dataset["seed"] == 7618
+    assert [case["id"] for case in dataset["cases"]] == list(expected) == [f"B{case:02}" for case in range(1, 9)]
+
+
+def test_layered_benchmark_is_reproducible_across_isolated_schemas(postgres_url):
+    from sentinelflow.benchmark import layered_benchmark
+
+    url = postgres_url.difference_update_query(["options"])
+    first = layered_benchmark(url)
+    second = layered_benchmark(url)
+    assert first == second
+    assert first["passed"] and (first["passed_cases"], first["total_cases"]) == (20, 20)
+    baseline, hardening = first["layers"]["0.1"], first["layers"]["0.1.1"]
+    assert baseline["summary"]["edge_evidence"] == {"verified": 76, "denominator": 76, "ratio": 1.0}
+    assert hardening["summary"]["checks"]["fp"] == hardening["summary"]["checks"]["fn"] == 0

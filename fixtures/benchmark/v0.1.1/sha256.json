@@ -1,0 +1,11 @@
+{
+  "version": "0.1.1",
+  "seed": 7618,
+  "files": {
+    "fixtures/benchmark/v0.1.1/cases.json": "0462405935a5a63aae93c7651c1106ad491c0bc57c8f79f8b4454d1677b78531",
+    "fixtures/benchmark/v0.1.1/expected.json": "711ef524741ed60229d698e7dabafe17b8e234160ab3631fa68e8038eca3e38e",
+    "fixtures/benchmark/v0.1.1/original.jsonl": "1e0620a84397b7b32e97a3b9e96e8d07c7ace8bf1a1386232183181787095155",
+    "fixtures/benchmark/v0.1.1/conflict.jsonl": "45456e4c13efc0fbc9c3d1870f3393ecf8e153129de6d4b28d34ca5e0add6259",
+    "fixtures/benchmark/v0.1.1/supplement.jsonl": "346cc0ce0e8185aea661e82b87fd6d0606bcc0ff15d24b1318762481dfc08593"
+  }
+}
