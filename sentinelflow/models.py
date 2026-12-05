@@ -104,3 +104,56 @@ class EvidenceVerification(Base):
     batch_id: Mapped[UUID] = mapped_column(ForeignKey("source_import_batches.id"))
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     results: Mapped[dict] = mapped_column(JSONB)
+
+
+class GraphSnapshot(Base):
+    __tablename__ = "graph_snapshots"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    details: Mapped[dict] = mapped_column(JSONB)
+    scenario_bytes: Mapped[bytes | None] = mapped_column(LargeBinary)
+
+
+class GraphNode(Base):
+    __tablename__ = "graph_nodes"
+
+    snapshot_id: Mapped[UUID] = mapped_column(
+        ForeignKey("graph_snapshots.id", ondelete="CASCADE"), primary_key=True
+    )
+    id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    details: Mapped[dict] = mapped_column(JSONB)
+
+
+class GraphEdge(Base):
+    __tablename__ = "graph_edges"
+    __table_args__ = (
+        ForeignKeyConstraint(["snapshot_id", "from_id"], ["graph_nodes.snapshot_id", "graph_nodes.id"]),
+        ForeignKeyConstraint(["snapshot_id", "to_id"], ["graph_nodes.snapshot_id", "graph_nodes.id"]),
+        CheckConstraint("basis IN ('direct_observation', 'derived')", name="ck_graph_edge_basis"),
+    )
+
+    snapshot_id: Mapped[UUID] = mapped_column(
+        ForeignKey("graph_snapshots.id", ondelete="CASCADE"), primary_key=True
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    from_id: Mapped[str] = mapped_column(String(256))
+    to_id: Mapped[str] = mapped_column(String(256))
+    relation_type: Mapped[str] = mapped_column(String(48))
+    basis: Mapped[str] = mapped_column(String(24))
+    details: Mapped[dict] = mapped_column(JSONB)
+
+
+class GraphEdgeEvidence(Base):
+    __tablename__ = "graph_edge_evidence"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["snapshot_id", "edge_id"], ["graph_edges.snapshot_id", "graph_edges.id"], ondelete="CASCADE",
+        ),
+    )
+
+    snapshot_id: Mapped[UUID] = mapped_column(primary_key=True)
+    edge_id: Mapped[UUID] = mapped_column(primary_key=True)
+    evidence_ref: Mapped[str] = mapped_column(String(256), primary_key=True)
+    event_id: Mapped[UUID | None] = mapped_column(ForeignKey("canonical_events.id"))
+    details: Mapped[dict] = mapped_column(JSONB)

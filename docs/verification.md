@@ -80,6 +80,19 @@ On PostgreSQL 16.2, the CLI resolved the five Wazuh and PSL canonical events fro
 
 Twenty PostgreSQL integration tests and the contract validator passed. The [CLI entity resolution walkthrough](../README.md#通过-cli-解析实体) reproduces the reference report.
 
+## Task 08 evidence graph (D07)
+
+The complete Task 02 case produced seven graph nodes and matched all seven labeled relations, including direction, basis, attributes and annotated evidence references. All seven confirmed edges had verified evidence coverage. The eight edge-to-evidence links resolved to the five original source events and the original scenario file.
+
+| Acceptance check | Observed result |
+|---|---|
+| Persist and reload | PostgreSQL migration `0006` created the snapshot, node, edge and evidence tables. Reloading returned the saved snapshot. Rebuilding the identical result reused its identifier. |
+| Explicit relationships | Observed access used the PSL access record and a versioned scenario-link derivation. Human-click, execution-causality and DNS-resolution edges were absent from the complete case. |
+| Partial or altered evidence | Single-source input reported coverage gaps. Altering a stored process event removed its dependent process-creation edge from the rebuilt result and recorded the missing evidence. |
+| Scoped identity | The shared-IP fixture retained separate host and process identities. Ambiguous scenario host bindings remained unresolved. |
+
+Twenty-three PostgreSQL integration tests and the contract validator passed. The [CLI graph walkthrough](../README.md#通过-cli-生成证据图谱) reproduces the snapshot and evidence exports.
+
 [psl-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/psl.jsonl
 [terminal-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/terminal.jsonl
 [import-manifests]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/imports/task04/manifests.json
