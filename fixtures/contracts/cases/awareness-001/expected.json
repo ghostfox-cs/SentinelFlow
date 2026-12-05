@@ -1,0 +1,49 @@
+{
+  "case_id": "awareness-001",
+  "fixture_version": "1.0.0",
+  "entities": [
+    {"id": "user:participant-001", "type": "user", "evidence_refs": ["psl.jsonl:1"]},
+    {"id": "email:msg-task02-001", "type": "email", "evidence_refs": ["psl.jsonl:1"]},
+    {"id": "url:https://awareness.example.invalid/training", "type": "url", "evidence_refs": ["scenario.json"]},
+    {"id": "host:src-wazuh-task02:001", "type": "host", "evidence_refs": ["wazuh.jsonl:1"]},
+    {"id": "process:src-wazuh-task02:001:92000000-3000-4000-8000-000000000001", "type": "process", "evidence_refs": ["wazuh.jsonl:1"]},
+    {"id": "ip:198.51.100.25", "type": "ip", "evidence_refs": ["wazuh.jsonl:2"]}
+  ],
+  "relationships": [
+    {
+      "from": "email:msg-task02-001", "type": "submitted_to", "to": "user:participant-001",
+      "basis": "direct_observation", "evidence_refs": ["psl.jsonl:1"]
+    },
+    {
+      "from": "user:participant-001", "type": "reported", "to": "email:msg-task02-001",
+      "basis": "direct_observation", "evidence_refs": ["psl.jsonl:3"]
+    },
+    {
+      "from": "email:msg-task02-001", "type": "references", "to": "url:https://awareness.example.invalid/training",
+      "basis": "direct_observation", "evidence_refs": ["scenario.json"]
+    },
+    {
+      "from": "email:msg-task02-001", "type": "link_access_observed", "to": "url:https://awareness.example.invalid/training",
+      "basis": "derived", "method": "Match PSL interaction.tracking_token_id with scenario.message_link.tracking_token_id.",
+      "evidence_refs": ["psl.jsonl:2", "scenario.json"]
+    },
+    {
+      "from": "user:participant-001", "type": "assigned_to", "to": "host:src-wazuh-task02:001",
+      "basis": "direct_observation", "evidence_refs": ["scenario.json"]
+    },
+    {
+      "from": "host:src-wazuh-task02:001", "type": "started_process", "to": "process:src-wazuh-task02:001:92000000-3000-4000-8000-000000000001",
+      "basis": "direct_observation", "evidence_refs": ["wazuh.jsonl:1"]
+    },
+    {
+      "from": "process:src-wazuh-task02:001:92000000-3000-4000-8000-000000000001", "type": "network_connection_observed", "to": "ip:198.51.100.25",
+      "basis": "direct_observation", "evidence_refs": ["wazuh.jsonl:2"],
+      "attributes": {"protocol": "tcp", "destination_port": 443}
+    }
+  ],
+  "unsupported_relationships": [
+    {"from": "user:participant-001", "type": "clicked", "to": "url:https://awareness.example.invalid/training"},
+    {"from": "email:msg-task02-001", "type": "caused_execution", "to": "process:src-wazuh-task02:001:92000000-3000-4000-8000-000000000001"},
+    {"from": "url:https://awareness.example.invalid/training", "type": "resolved_to", "to": "ip:198.51.100.25"}
+  ]
+}

@@ -18,16 +18,9 @@ Do not introduce microservices, Kubernetes, a graph database, or a message broke
 ## Modules
 
 ### Phishing Simulation Lab (PSL)
-An independently developed in-repository module for authorized awareness simulations and controlled data generation:
-- Campaign and synthetic/authorized participant management
-- Safe email templates
-- Local Mailpit SMTP sink by default
-- Delivery event recording
-- Signed, expiring tracking tokens represented in events only by opaque token IDs
-- Benign landing page event recording
-- Audit log and JSON event API
+The Task 03 implementation uses a loopback web app with one fixed synthetic recipient. It records activity creation, inbox submission, training-page access and reporting. The reference replay also produces two synthetic terminal observations from the Task 02 case. Each activity persists its PSL events and terminal replay independently, with separate JSONL exports.
 
-PSL is not a general-purpose phishing platform. It must not collect passwords, MFA codes, session cookies, or other authentication secrets. Real external delivery is disabled by default and requires separate authorization and controls.
+The in-app inbox uses the frozen contract's `authorized_test_sink` environment and records submissions with pending delivery. Training-page views retain an unknown access classification. The activity uses local content, pseudonymous identities and an opaque link reference.
 
 ### Ingestion
 Connectors collect PSL and Wazuh events. Sysmon telemetry is initially collected through Wazuh integration.

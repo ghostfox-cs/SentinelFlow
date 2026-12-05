@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>$title · SentinelFlow</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #17332d; background: #f1f6f3; }
+    body { margin: 0; }
+    header { background: #102e26; padding: 1rem max(calc((100% - 48rem) / 2), 1rem); }
+    header a { color: white; font-weight: 650; }
+    main { max-width: 48rem; margin: 2rem auto; padding: 0 1rem 2rem; }
+    h1 { margin: 0 0 1rem; font-size: clamp(1.8rem, 5vw, 2.6rem); }
+    h2 { margin-top: 2rem; }
+    p { line-height: 1.6; }
+    a { color: #07584a; }
+    li { margin-block: .55rem; overflow-wrap: anywhere; }
+    button, .download { box-sizing: border-box; display: inline-block; padding: .65rem .9rem;
+      border: 1px solid #07584a; border-radius: .4rem; font: inherit; font-weight: 650; }
+    button { color: white; background: #07584a; cursor: pointer; }
+    button:hover { background: #103f34; }
+    :focus-visible { outline: 3px solid #914f00; outline-offset: 3px; }
+    .actions, dl { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+    article, dl div { background: white; padding: 1rem; border: 1px solid #cbdad3; border-radius: .5rem; }
+    article { margin: .75rem 0; }
+    h3 { margin-top: 0; }
+    dl div { flex: 1; min-width: 5rem; }
+    dd { margin: .2rem 0 0; font-size: 1.5rem; font-weight: 650; }
+  </style>
+</head>
+<body>
+  <header><a href="/lab">SentinelFlow</a></header>
+  <main><h1>$title</h1>$body</main>
+</body>
+</html>

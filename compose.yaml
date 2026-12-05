@@ -1,0 +1,41 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: sentinelflow
+      POSTGRES_USER: sentinelflow
+      POSTGRES_PASSWORD: sentinelflow-local
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "sentinelflow", "-d", "sentinelflow"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  migrate:
+    build: .
+    environment:
+      SENTINELFLOW_DATABASE_URL: &database_url postgresql+psycopg://sentinelflow:sentinelflow-local@db:5432/sentinelflow
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    build: .
+    environment:
+      SENTINELFLOW_DATABASE_URL: *database_url
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+volumes:
+  postgres-data:

@@ -1,0 +1,221 @@
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from html import escape
+from pathlib import Path
+from string import Template
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from sentinelflow import __version__, lab
+from sentinelflow.database import database_url, make_engine, make_session_factory
+from sentinelflow.models import Campaign, LabEvent, SourceImportBatch, SourceImportRow
+from sentinelflow.serialization import json_line
+
+PAGE = Template((Path(__file__).parent / "templates/lab.html").read_text(encoding="utf-8"))
+
+
+def page(title: str, body: str) -> HTMLResponse:
+    return HTMLResponse(
+        PAGE.substitute(title=escape(title), body=body),
+        headers={
+            "Content-Security-Policy": (
+                "default-src 'none'; style-src 'unsafe-inline'; "
+                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+            ),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+def post_button(path: str, label: str) -> str:
+    return f'<form action="{escape(path)}" method="post"><button>{escape(label)}</button></form>'
+
+
+def session_for(request: Request) -> Iterator[Session]:
+    with request.app.state.sessions.begin() as session:
+        yield session
+
+
+Database = Annotated[Session, Depends(session_for, scope="function")]
+
+
+def _require_local_post(request: Request) -> None:
+    origin = request.headers.get("origin")
+    if request.headers.get("sec-fetch-site") == "cross-site" or (
+        origin is not None and origin != str(request.base_url).rstrip("/")
+    ):
+        raise HTTPException(403, "Use the local exercise page")
+
+
+def _campaign(session: Session, campaign_id: UUID, *, lock: bool = False) -> Campaign:
+    # A shared lock keeps statistics consistent with the activity snapshot.
+    campaign = session.get(Campaign, campaign_id, with_for_update={"read": not lock})
+    if campaign is None:
+        raise HTTPException(404, "Campaign not found")
+    return campaign
+
+
+def jsonl_attachment(name: str, events: list[dict]) -> Response:
+    return Response(
+        b"".join(map(json_line, events)),
+        media_type="application/x-ndjson",
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+def create_app(url: str | None = None) -> FastAPI:
+    engine = make_engine(url or database_url())
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            engine.dispose()
+
+    app = FastAPI(
+        title="SentinelFlow", version=__version__, lifespan=lifespan,
+        docs_url=None, redoc_url=None,
+    )
+    app.state.sessions = make_session_factory(engine)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok", "version": __version__}
+
+    @app.get("/ready")
+    def ready():
+        try:
+            with engine.connect() as connection:
+                connection.execute(select(Campaign.terminal_replay).limit(0))
+                connection.execute(select(LabEvent.id).limit(0))
+                connection.execute(select(SourceImportBatch.id).limit(0))
+                connection.execute(select(SourceImportRow.line_number).limit(0))
+        except SQLAlchemyError:
+            return JSONResponse({"status": "unavailable"}, status_code=503)
+        return {"status": "ready"}
+
+    @app.get("/", include_in_schema=False)
+    def home():
+        return RedirectResponse("/lab", status_code=303)
+
+    @app.get("/lab", response_class=HTMLResponse)
+    def lab_home(session: Database):
+        campaigns = session.scalars(select(Campaign).order_by(Campaign.created_at.desc()).limit(30))
+        items = "".join(
+            f'<li><a href="/lab/{campaign.id}">活动 {campaign.id}</a></li>'
+            for campaign in campaigns
+        )
+        body = "<p>使用虚拟收件人练习识别和举报可疑邮件。</p>"
+        body += post_button("/lab", "创建演练活动")
+        body += f"<h2>最近的活动</h2><ul>{items}</ul>" if items else ""
+        return page("本地安全意识演练", body)
+
+    @app.post("/lab", status_code=303, dependencies=[Depends(_require_local_post)])
+    def create_campaign(session: Database):
+        campaign = lab.create_campaign(session)
+        return RedirectResponse(f"/lab/{campaign.id}", status_code=303)
+
+    @app.get("/lab/{campaign_id}", response_class=HTMLResponse)
+    def show_campaign(campaign_id: UUID, session: Database):
+        campaign = _campaign(session, campaign_id)
+        path = f"/lab/{campaign.id}"
+        events = lab.events_for(session, campaign_id)
+        counts = lab.statistics(events, campaign)
+        body = (
+            "<dl>"
+            f'<div><dt>模拟投递</dt><dd>{counts["submitted"]}</dd></div>'
+            f'<div><dt>培训页查看</dt><dd>{counts["training_views"]}</dd></div>'
+            f'<div><dt>举报</dt><dd>{counts["reports"]}</dd></div>'
+            f'<div><dt>终端事件</dt><dd>{counts["terminal_events"]}</dd></div>'
+            "</dl><div class='actions'>"
+        )
+        if campaign.started_at is None:
+            body += post_button(f"{path}/start", "启动活动")
+        body += post_button(f"{path}/replay", "回放演练")
+        body += f'<a class="download" href="{path}/events.jsonl">导出 PSL JSONL</a>'
+        if campaign.terminal_replay is not None:
+            body += f'<a class="download" href="{path}/terminal.jsonl">导出合成终端 JSONL</a>'
+        body += "</div>"
+        if campaign.started_at is not None:
+            participant = lab.PARTICIPANT
+            report = "<p>已举报</p>" if counts["reports"] else post_button(
+                f"{path}/inbox/{participant}/report", "举报消息"
+            )
+            body += (
+                f"<h2>模拟收件箱</h2><article><h3>{escape(participant)}</h3>"
+                f"<strong>{escape(lab.SUBJECT)}</strong><p>{escape(lab.BODY)}</p>"
+                + '<div class="actions">'
+                + post_button(f"{path}/inbox/{participant}/view", "查看培训提示")
+                + report
+                + "</div></article>"
+            )
+        return page("演练活动", body)
+
+    @app.post(
+        "/lab/{campaign_id}/{operation}", status_code=303,
+        dependencies=[Depends(_require_local_post)],
+    )
+    def run_campaign(campaign_id: UUID, operation: Literal["start", "replay"], session: Database):
+        campaign = _campaign(session, campaign_id, lock=True)
+        if operation == "start":
+            lab.start_campaign(session, campaign)
+        else:
+            lab.replay(session, campaign)
+        return RedirectResponse(f"/lab/{campaign_id}", status_code=303)
+
+    @app.post(
+        "/lab/{campaign_id}/inbox/{participant}/{action}",
+        dependencies=[Depends(_require_local_post)],
+    )
+    def inbox_action(
+        campaign_id: UUID, participant: str, action: Literal["view", "report"], session: Database
+    ):
+        if participant != lab.PARTICIPANT:
+            raise HTTPException(404, "Synthetic participant not found")
+        try:
+            lab.record_action(session, _campaign(session, campaign_id, lock=True), action)
+        except lab.CampaignNotStarted as error:
+            raise HTTPException(409, str(error)) from error
+        if action == "view":
+            return page(
+                "培训提示",
+                "<p>核对发件人的身份和消息背景。遇到可疑请求时，用收件箱的举报功能通知安全团队。</p>"
+                f'<p><a href="/lab/{campaign_id}">返回模拟收件箱</a></p>',
+            )
+        return RedirectResponse(f"/lab/{campaign_id}", status_code=303)
+
+    @app.get("/lab/{campaign_id}/events.jsonl")
+    def export_events(campaign_id: UUID, session: Database):
+        _campaign(session, campaign_id)
+        return jsonl_attachment(f"psl-{campaign_id}.jsonl", lab.events_for(session, campaign_id))
+
+    @app.get("/lab/{campaign_id}/terminal.jsonl")
+    def export_terminal(campaign_id: UUID, session: Database):
+        replayed = _campaign(session, campaign_id).terminal_replay
+        if replayed is None:
+            raise HTTPException(404, "Replay the campaign to export terminal events")
+        return jsonl_attachment(f"terminal-{campaign_id}.jsonl", replayed)
+
+    @app.get("/lab/{campaign_id}/summary.json")
+    def campaign_summary(campaign_id: UUID, session: Database):
+        campaign = _campaign(session, campaign_id)
+        return lab.statistics(lab.events_for(session, campaign_id), campaign)
+
+    return app
+
+
+app = create_app()

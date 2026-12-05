@@ -28,10 +28,14 @@ Wazuh (including Sysmon) ┘                         |
 | Boundary | Contract |
 |---|---|
 | PSL producer → PSL connector | Phishing Simulation Event v1.0.0 |
-| Wazuh producer → Wazuh connector | Source adapter mapping based on actual Wazuh alert samples |
+| Wazuh producer → Wazuh connector | [Offline Wazuh Sysmon source profile](../contracts/offline-source-import.md) |
 | Connector → raw store | Raw event envelope and source identity |
 | Normalizer → core services | Canonical Event v1.0.0 |
 | Evidence graph → API | Evidence/provenance model contract |
+
+## Task 04 staging
+
+The local CLI routes Wazuh and PSL JSONL to source-specific validation. A successful batch commits accepted source objects and a per-line outcome manifest to PostgreSQL. The manifest preserves the input filename, physical line and native identifiers. Source normalization and evidence capture are later steps in the flow above.
 
 ## Timestamp semantics
 

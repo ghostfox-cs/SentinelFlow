@@ -1,0 +1,15 @@
+{
+  "case_id": "awareness-001",
+  "fixture_version": "1.0.0",
+  "origin": "synthetic",
+  "assignment": {
+    "recipient_id": "participant-001",
+    "wazuh_source_id": "src-wazuh-task02",
+    "agent_id": "001"
+  },
+  "message_link": {
+    "message_id": "msg-task02-001",
+    "tracking_token_id": "link-ref-task02-001",
+    "url": "https://awareness.example.invalid/training"
+  }
+}

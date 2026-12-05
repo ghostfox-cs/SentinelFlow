@@ -25,6 +25,6 @@ python scripts/validate_contracts.py
 
 The validator checks Draft 2020-12 schema syntax, date-time/UUID formats, positive fixtures, and expected rejection of negative fixtures. GitHub Actions runs the same validator on relevant pushes and pull requests.
 
-## Implementation gate
+## Runtime use
 
-Application implementation may begin only after the project owner confirms this baseline. Until then, the repository contains contracts, fixtures, documentation, and validation infrastructure only.
+The Phase 1 lab and PSL connector use the frozen PSL contract. The offline Wazuh profile stages native alert objects for later normalization. See the [local deployment guide](../../README.md#windows-本地部署) and the [offline source profiles](offline-source-import.md).

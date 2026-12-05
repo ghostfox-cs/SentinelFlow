@@ -16,6 +16,8 @@
 
 Unknown prefixes, missing fixture directories, or empty fixture sets fail validation.
 
+The [Task 02 reference case](../../fixtures/contracts/cases/awareness-001/README.md) adds linked PSL and Wazuh source rows, Canonical Event expectations, and manual evidence labels. The validator checks raw line hashes, event identity, and annotation references.
+
 ## Current fixture coverage
 
 Positive (7):
