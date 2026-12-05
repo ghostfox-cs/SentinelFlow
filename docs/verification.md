@@ -66,6 +66,20 @@ On PostgreSQL 16.2, Alembic applied revision `0005` and found the database schem
 
 Sixteen PostgreSQL integration tests passed. The tests also covered missing source lines, BOM and CRLF handling, byte-exact export, and retrieval of both passing and failing reports. Both schemas and all twenty contract fixtures passed validation. The [CLI walkthrough](../README.md#通过-cli-定位和核验证据) reproduces evidence lookup and verification.
 
+## Task 07 scoped entity resolution (D06)
+
+On PostgreSQL 16.2, the CLI resolved the five Wazuh and PSL canonical events from the Task 02 case. The comparison matched all six labeled entities and their annotated evidence references. The report also contained the observed source IP `192.0.2.15`, which is outside the six reference labels. It reported both source and destination transport endpoints. The comparison maps the runtime Wazuh manager scope to the fixture registration label using the canonical expectation's source instance and agent ID.
+
+| Acceptance check | Observed result |
+|---|---|
+| Exact scope reuse | Observations with the same manager, agent and ProcessGuid reused the process entity. |
+| Different source or host scopes | Repeated agent IDs and ProcessGuids remained independent across different managers or agents. |
+| Shared IP and account names | Different host and account identities remained separate. The report listed shared IPs, same names and name-only observations for review. |
+| Scenario URL | A unique scoped email matched the scenario link. Missing or ambiguous matches were reported for review. |
+| Source evidence | Altering captured bytes blocked resolution of the affected event and produced an evidence review item. |
+
+Twenty PostgreSQL integration tests and the contract validator passed. The [CLI entity resolution walkthrough](../README.md#通过-cli-解析实体) reproduces the reference report.
+
 [psl-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/psl.jsonl
 [terminal-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/terminal.jsonl
 [import-manifests]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/imports/task04/manifests.json

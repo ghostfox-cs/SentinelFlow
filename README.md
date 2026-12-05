@@ -104,6 +104,18 @@ docker compose exec -T app python -m sentinelflow.cli export-evidence %EVENT_ID%
 
 `verify-evidence` 返回 `0` 表示全部通过，`1` 表示存在摘要不符、缺失行或无效引用，`2` 表示批次无规范事件或命令执行出错。重复导入的批次可通过原批次做核验。
 
+## 通过 CLI 解析实体
+
+使用 Wazuh 和 PSL 首次新增规范事件的批次 ID。下面的命令运行内置参考案例。将两个占位 UUID 换成对应的导入批次 ID，结果会保存到当前目录的 `entities.json`。
+
+```cmd
+set "WAZUH_BATCH=00000000-0000-0000-0000-000000000000"
+set "PSL_BATCH=00000000-0000-0000-0000-000000000000"
+docker compose exec -T app python -m sentinelflow.cli resolve-entities %WAZUH_BATCH% %PSL_BATCH% --scenario fixtures/contracts/cases/awareness-001/scenario.json > entities.json
+```
+
+`resolve-entities` 接受一个或多个批次。解析自己的日志时可省略 `--scenario`。参考案例用该文件提供可追溯的 URL 观察，命令只读取文件内容。报告包括实体、逐事件引用、网络端点和待复核项。报告将共享 IP、同名账户和跨来源时间接近列为复核项，实体仍按各自的作用域标识。
+
 ## Python 开发模式
 
 准备 Python 3.12 和可连接的 PostgreSQL。将示例连接地址换成你的开发库地址。

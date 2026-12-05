@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy.exc import SQLAlchemyError
 
 from sentinelflow.database import database_url, make_engine, make_session_factory
+from sentinelflow.entities import ScenarioError, read_scenario, resolve_entities
 from sentinelflow.evidence import (
     EvidenceIntegrityError, evidence_manifest, evidence_report, export_evidence, verify_evidence,
 )
@@ -45,6 +46,9 @@ def main() -> int:
     verify = commands.add_parser("verify-evidence", help="Verify the original evidence of a batch")
     verify.add_argument("batch_id", type=UUID)
     verify.add_argument("--file", type=Path, help="Also verify source lines in a local JSONL file")
+    resolve = commands.add_parser("resolve-entities", help="Resolve and review entities in saved batches")
+    resolve.add_argument("batch_ids", type=UUID, nargs="+", metavar="batch_id")
+    resolve.add_argument("--scenario", type=Path, help="Supply case message-link evidence")
     args = parser.parse_args()
 
     try:
@@ -53,6 +57,9 @@ def main() -> int:
             with make_session_factory(engine).begin() as session:
                 if args.lookup is not None:
                     result = args.lookup(session, args.id)
+                elif args.command == "resolve-entities":
+                    scenario = read_scenario(args.scenario) if args.scenario is not None else None
+                    result = resolve_entities(session, args.batch_ids, scenario)
                 elif args.command == "verify-evidence":
                     if args.file is None:
                         result = verify_evidence(session, args.batch_id)
@@ -68,7 +75,7 @@ def main() -> int:
             engine.dispose()
     except EvidenceIntegrityError as error:
         parser.exit(1, f"{error}\n")
-    except OSError as error:
+    except (OSError, ScenarioError) as error:
         parser.exit(2, f"{error}\n")
     except SQLAlchemyError as error:
         parser.exit(2, f"PostgreSQL error ({type(error).__name__}). Check the database and run migrations.\n")

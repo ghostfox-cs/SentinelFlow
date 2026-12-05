@@ -82,6 +82,26 @@ The evidence ID `<batch_id>:<line>` identifies the first accepted source row for
 
 Each completed check persists a separate report with a verification ID, UTC timestamp, batch, outcome, and per-line details. These remain queryable with `evidence-report`, including failed checks. `export-evidence` checks the selected event against stored evidence and returns the original line bytes after a match.
 
+## Scoped entity resolution
+
+`resolve-entities` reads canonical events first accepted in the selected batches. It verifies each original source row before using that event and reports unavailable evidence for review. The report is computed on demand from the selected batches.
+
+| Entity | Stable key within its scope |
+|---|---|
+| PSL recipient | Source registration and instance, then pseudonymous recipient ID |
+| PSL email | Source registration, instance and campaign, then message ID |
+| Windows account | Wazuh manager and agent, then source-provided `userSid` |
+| Host | Wazuh manager, then agent ID |
+| Process instance | Wazuh manager and agent, then Sysmon ProcessGuid |
+| IP observation | Wazuh manager and observing agent, then normalized IP address |
+| URL | Scenario case ID, then exact HTTP(S) URL supplied by the scenario |
+
+Source scopes include the source type and tenant when present. Entity and scope IDs use UUIDv5 over the stable scoped keys. Event references carry the entity role, and each entity reports the supporting event and evidence IDs. A transport observation carries the scoped address ID, source or destination role, protocol and port. Its endpoint ID is stable for that address, protocol and port.
+
+With `--scenario`, a URL is recognized when the scenario message ID and opaque link reference match exactly one scoped PSL email across the selected batches. The URL cites the SHA-256 of the scenario bytes. An unmatched or ambiguous lookup produces a review entry. The resolver takes the URL from the local scenario file.
+
+The resolver keeps host and account identities scoped even when they share an address or name. A Windows record with a name and no usable SID produces an unresolved account observation for that event. Matching IPs, matching short account names, and adjacent observations from different source scopes within 60 seconds produce review entries. These entries list the review reason and the relevant observations.
+
 ## Versioning
 
 | Change | Version |
