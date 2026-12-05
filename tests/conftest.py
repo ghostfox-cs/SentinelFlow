@@ -11,7 +11,7 @@ from sentinelflow.contracts import ROOT
 from sentinelflow.database import make_engine
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture
 def postgres_url():
     value = os.environ.get("SENTINELFLOW_TEST_DATABASE_URL")
     if not value:

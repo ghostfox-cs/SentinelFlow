@@ -1,0 +1,167 @@
+"""Map validated source observations to the frozen canonical event contract."""
+
+import json
+import re
+from datetime import UTC, datetime
+from hashlib import sha256
+from ipaddress import ip_address
+from ntpath import basename
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+from sentinelflow.connectors import RejectedRow, SourceIdentity
+from sentinelflow.contracts import ContractError, validate_event
+from sentinelflow.serialization import timestamp
+
+PSL_EVENTS = {
+    "campaign.created": ("email.campaign_created", "create", "not_applicable"),
+    "campaign.started": ("email.campaign_started", "start", "not_applicable"),
+    "campaign.ended": ("email.campaign_ended", "end", "not_applicable"),
+    "email.submitted": ("email.submitted", "submit", "unknown"),
+    "smtp.accepted": ("email.delivery_accepted", "delivery_accept", "success"),
+    "smtp.rejected": ("email.delivery_rejected", "delivery_reject", "failure"),
+    "link.accessed": ("email.link_accessed", "link_access", "unknown"),
+    "landing_page.viewed": ("email.landing_page_viewed", "page_view", "unknown"),
+    "recipient.reported": ("email.reported", "report", "success"),
+}
+PSL_ATTRIBUTES = {
+    "campaign": ("campaign_id",),
+    "message": ("message_id",),
+    "recipient": ("recipient_id",),
+    "delivery": ("smtp_status", "smtp_response_code"),
+    "interaction": ("tracking_token_id", "access_classification", "classification_method"),
+    "report": ("report_channel",),
+}
+FRACTION = re.compile(r"\.([0-9]+)")
+
+
+def _utc(value: str, *, sysmon: bool = False) -> str:
+    try:
+        parsed = datetime.fromisoformat(value.upper())
+        if sysmon:
+            parsed = parsed.replace(tzinfo=UTC)
+        elif parsed.utcoffset() is None:
+            raise ValueError("missing UTC offset")
+        seconds = timestamp(parsed.replace(microsecond=0))
+    except (ValueError, OverflowError) as error:
+        raise RejectedRow("invalid_event_time", "Occurrence time cannot be represented in UTC") from error
+    fraction = FRACTION.search(value)
+    digits = fraction[1].rstrip("0") if fraction else ""
+    return f"{seconds[:-1]}.{digits}Z" if digits else seconds
+
+
+def _unsigned(value: int | str) -> int:
+    return int(str(value).lstrip("0") or "0")
+
+
+def _psl(record: dict) -> tuple[dict, str]:
+    event_type, action, outcome = PSL_EVENTS[record["event_type"]]
+    attributes = {
+        key: record[section][key]
+        for section, keys in PSL_ATTRIBUTES.items()
+        if section in record
+        for key in keys
+        if key in record[section]
+    }
+    if event_type == "email.link_accessed" and attributes["access_classification"] != "human_confirmed":
+        attributes.update(access_classification="unknown", classification_method="not_assessed")
+    return {
+        "event_kind": "simulation",
+        "event_category": "email",
+        "event_type": event_type,
+        "event_action": action,
+        "event_outcome": outcome,
+        "attributes": attributes,
+    }, _utc(record["occurred_at"])
+
+
+def _wazuh(record: dict, native_type: str) -> tuple[dict, str]:
+    data = record["data"]["win"]["eventdata"]
+    attributes = {
+        "agent_id": record["agent"]["id"],
+        "process_guid": str(UUID(data["processGuid"].strip("{}"))),
+        "process_id": _unsigned(data["processId"]),
+        "process_name": basename(data["image"]),
+        "sysmon_event_id": int(native_type),
+    }
+    mapping = {
+        "event_kind": "telemetry",
+        "event_category": "process",
+        "event_type": "process.created",
+        "event_action": "process_start",
+        "event_outcome": "success",
+        "attributes": attributes,
+    }
+    if native_type == "3":
+        mapping.update(
+            event_category="network", event_type="network.connection",
+            event_action="network_connect", event_outcome="unknown",
+        )
+        attributes["protocol"] = data["protocol"].lower()
+        for side in ("source", "destination"):
+            attributes[f"{side}_ip"] = str(ip_address(data[f"{side}Ip"]))
+            attributes[f"{side}_port"] = _unsigned(data[f"{side}Port"])
+        initiated = str(data.get("initiated", "")).lower()
+        if initiated in {"true", "false"}:
+            attributes["initiated"] = initiated == "true"
+    return mapping, _utc(data["utcTime"], sysmon=True)
+
+
+def source_event_uuid(connector: str, identity: SourceIdentity, record: dict) -> UUID:
+    source_id = record["source"]["source_id"] if connector == "psl" else identity.instance_id
+    native_id = str(UUID(identity.event_id)) if connector == "psl" else identity.event_id
+    key = [connector, source_id, identity.instance_id, native_id]
+    return uuid5(NAMESPACE_URL, "sentinelflow:canonical:v1:" + json.dumps(key, ensure_ascii=True))
+
+
+def normalize_event(
+    connector: str, record: dict, identity: SourceIdentity, event_id: UUID,
+    batch_id: UUID, line_number: int, raw: bytes, collected_at: datetime,
+) -> dict:
+    if connector == "psl":
+        fields, occurred_at = _psl(record)
+        source = {**record["source"], "source_name": "Phishing Simulation Lab"}
+    else:
+        fields, occurred_at = _wazuh(record, identity.event_type)
+        source = {
+            "source_id": identity.instance_id,
+            "source_type": "wazuh",
+            "source_name": identity.instance_id,
+            "source_instance_id": identity.instance_id,
+        }
+
+    event = {
+        "schema_version": "1.0.0",
+        "event_id": str(event_id),
+        **fields,
+        "source": {
+            **source,
+            "source_event_id": identity.event_id,
+            "source_event_id_quality": "source_reported",
+        },
+        "time": {
+            "event_time": occurred_at,
+            "event_time_quality": "source_reported",
+            "collected_at": timestamp(collected_at),
+            "normalized_at": timestamp(datetime.now(UTC)),
+        },
+        "normalization": {
+            "normalizer_name": f"sentinelflow-{connector}",
+            "normalizer_version": "1.0.0",
+            "normalization_status": "complete",
+            "warnings": [],
+        },
+        "raw_event": {
+            "raw_event_id": f"{batch_id}:{line_number}",
+            "storage_ref": f"import://{batch_id}/{line_number}",
+            "payload_sha256": sha256(raw).hexdigest(),
+            "media_type": "application/json",
+            "encoding": "utf-8",
+        },
+        "entities": [],
+        "evidence_refs": [],
+    }
+    try:
+        validate_event("canonical", event)
+    except ContractError as error:
+        raise RejectedRow("invalid_canonical_event", str(error)) from error
+    return event

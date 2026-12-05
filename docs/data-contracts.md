@@ -44,7 +44,7 @@ SHA-256 can detect changes after capture when storage and digests are protected.
 
 ## Offline source import
 
-Task 04 accepts UTF-8 JSON Lines with one object per physical line, LF or CRLF delimiters and an optional initial BOM. A rejected line gets an error code and explanation, and processing continues. File read or database errors roll back the batch.
+The offline CLI accepts UTF-8 JSON Lines with one object per physical line, LF or CRLF delimiters and an optional initial BOM. A rejected line gets an error code and explanation, and processing continues. File read or database errors roll back the batch.
 
 | Command | Required input |
 |---|---|
@@ -56,12 +56,21 @@ Wazuh Event IDs 1 and 3 require Sysmon `utcTime` in `YYYY-MM-DD HH:MM:SS[.fracti
 | Manifest fields | Meaning |
 |---|---|
 | `batch_id`, `connector`, `input_name`, `imported_at` | Batch identity, source reader, input basename and UTC import time |
-| `received`, `accepted`, `rejected` | Physical row count and validation outcomes |
+| `received`, `accepted`, `duplicate`, `conflict`, `rejected` | Physical row count and counts by final outcome |
 | `records[].line`, `records[].status` | One-based line number and outcome |
-| `source_event_id`, `source_instance_id`, `source_event_type` | Accepted row identity. Wazuh uses alert ID, manager name and Sysmon event ID. PSL uses event UUID, source instance and event type. |
-| `error_code`, `reason` | Diagnosis for a rejected row |
+| `source_event_id`, `source_instance_id`, `source_event_type` | Identity fields for source-valid rows. Wazuh uses alert ID, manager name and Sysmon event ID. PSL uses event UUID, source instance and event type. |
+| `canonical_event_id` | New event ID for an accepted row or existing event ID for a duplicate or conflict |
+| `error_code`, `reason` | Diagnosis for a rejection or conflict |
 
-Exit code `0` means all rows were accepted, `1` means a saved batch contains rejections, and `2` means a command, file or database error. `import-report` can load any saved batch, including one originally returned with code `1`. Keep original files for later exact-byte capture.
+The CLI returns `0` for a saved batch containing only accepted or duplicate rows, `1` for a saved batch with rejections or conflicts, and `2` for a command, file or database error. `import-report` reads any saved batch. `export-canonical` emits the events first accepted in that batch, in source line order.
+
+## Canonical normalization and identity
+
+- Wazuh Sysmon Event ID 1 maps to `process.created` and Event ID 3 maps to `network.connection`. The Sysmon `utcTime` gives the occurrence time. PSL uses `occurred_at`. Both produce UTC RFC 3339 timestamps and preserve fractional precision. The original timestamps remain in the source row.
+- The stable identity combines the connector, source registration ID, source instance ID and native event ID. The offline Wazuh adapter uses the manager name for registration and instance. PSL supplies both IDs, and its UUID is normalized for identity comparison. Canonical event IDs are derived from that identity.
+- The first valid observation creates a canonical event. Its decoded JSON fingerprint is insensitive to key order, whitespace, BOM and line endings. A later row with the same identity and fingerprint is a duplicate. A differing fingerprint produces `source_identity_conflict` and preserves the original canonical record and the conflicting input.
+- Each new event points to its first import row. The SHA-256 covers the exact source bytes excluding the LF or CRLF delimiter and includes a BOM when present. The source row and canonical event commit together. Task 06 adds evidence verification.
+- Batches from revision `0003` remain readable. Re-import their original files to generate canonical events with exact source references. Rows originally staged under `0003` have no stored source bytes or canonical ID.
 
 ## Versioning
 
@@ -82,7 +91,7 @@ python -m pip install -r requirements-contracts.txt
 python scripts/validate_contracts.py
 ```
 
-CI uses the same validator. It checks the Draft 2020-12 meta-schema, date-time and UUID formats, and both valid and invalid fixtures. Files with a `canonical__` prefix use the Canonical Event schema and files with a `phishing__` prefix use the PSL schema. Fixture checks cover occurrence time, native identity, secret-like keys, pseudonymization, delivery status and interaction classification. Future normalization and graph checks must verify source references, relationship provenance and that temporal associations preserve their basis.
+CI uses the same validator. It checks the Draft 2020-12 meta-schema, date-time and UUID formats, and both valid and invalid fixtures. Files with a `canonical__` prefix use the Canonical Event schema and files with a `phishing__` prefix use the PSL schema. Fixture checks cover occurrence time, native identity, secret-like keys, pseudonymization, delivery status and interaction classification. Task 05 integration tests verify source references and source-line digests. Future graph checks cover relationship provenance and preservation of each relationship's basis.
 
 ## Task 02 reference case
 

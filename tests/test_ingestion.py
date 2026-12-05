@@ -2,17 +2,21 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from uuid import UUID, uuid4
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 
 from sentinelflow import ingestion
-from sentinelflow.contracts import ROOT
+from sentinelflow.contracts import ROOT, validate_event
 from sentinelflow.database import make_engine, make_session_factory
 from sentinelflow.main import create_app
-from sentinelflow.models import SourceImportBatch, SourceImportRow
+from sentinelflow.models import CanonicalEvent, SourceImportBatch, SourceImportRow
 from sentinelflow.replay import REFERENCE_CASE
 from sentinelflow.serialization import json_line
 
@@ -46,6 +50,10 @@ def test_cli_accepts_reference_and_lab_exports(postgres_url, tmp_path):
             ("wazuh", tmp_path / "terminal.jsonl", "id", 2),
             ("psl", tmp_path / "events.jsonl", "event_id", 5),
         ]
+        golden = {
+            row["source"]["source_event_id"]: row
+            for row in _read_rows(REFERENCE_CASE / "canonical.jsonl")
+        }
         for connector, file, id_field, count in datasets:
             result = _cli(postgres_url, f"ingest-{connector}", file)
             assert result.returncode == 0, result.stderr
@@ -71,6 +79,22 @@ def test_cli_accepts_reference_and_lab_exports(postgres_url, tmp_path):
             saved = _cli(postgres_url, "import-report", batch_id)
             assert saved.returncode == 0, saved.stderr
             assert json.loads(saved.stdout) == manifest
+
+            exported = _cli(postgres_url, "export-canonical", batch_id)
+            assert exported.returncode == 0, exported.stderr
+            events = [json.loads(line) for line in exported.stdout.splitlines()]
+            assert len(events) == count
+            for source_line, event, row in zip(file.read_bytes().splitlines(), events, manifest["records"], strict=True):
+                validate_event("canonical", event)
+                assert event["event_id"] == row["canonical_event_id"]
+                assert event["source"]["source_event_id"] == row["source_event_id"]
+                assert event["raw_event"]["storage_ref"] == f"import://{batch_id}/{row['line']}"
+                assert event["raw_event"]["payload_sha256"] == sha256(source_line).hexdigest()
+                expected = golden.get(row["source_event_id"])
+                if expected:
+                    assert event["time"]["event_time"] == expected["time"]["event_time"]
+                    for field in ("event_type", "event_action", "event_outcome", "attributes"):
+                        assert event[field] == expected[field]
     finally:
         engine.dispose()
 
@@ -155,5 +179,137 @@ def test_interrupted_import_rolls_back_written_rows(postgres_url, monkeypatch):
             assert session.scalar(
                 select(SourceImportBatch.id).where(SourceImportBatch.input_name == "interrupted.jsonl")
             ) is None
+            assert session.scalar(select(func.count()).select_from(CanonicalEvent)) == 0
+    finally:
+        engine.dispose()
+
+
+def test_reimport_and_conflict_preserve_first_event_and_both_payloads(postgres_url, tmp_path):
+    original = _read_rows(REFERENCE_CASE / "psl.jsonl")[0]
+    original["occurred_at"] = "2026-12-05T18:00:00.123456789+08:00"
+    original_bytes = b"\xef\xbb\xbf" + json_line(original).removesuffix(b"\n")
+    changed = {**original, "emitted_at": "2026-12-05T10:00:05Z"}
+    source = tmp_path / "first.jsonl"
+    source.write_bytes(original_bytes + b"\r\n")
+    result = _cli(postgres_url, "ingest-psl", source)
+    assert result.returncode == 0, result.stderr
+    first = json.loads(result.stdout)
+    assert (first["accepted"], first["duplicate"], first["conflict"]) == (1, 0, 0)
+
+    repeated = _cli(postgres_url, "ingest-psl", source)
+    assert repeated.returncode == 0, repeated.stderr
+    replay = json.loads(repeated.stdout)
+    assert (replay["accepted"], replay["duplicate"], replay["conflict"]) == (0, 1, 0)
+
+    source = tmp_path / "mixed.jsonl"
+    reformatted = json.dumps(original, separators=(",", ":")).encode()
+    changed_bytes = json_line(changed).removesuffix(b"\n")
+    source.write_bytes(b"\n".join([reformatted, changed_bytes, b"invalid"]) + b"\n")
+    result = _cli(postgres_url, "ingest-psl", source)
+    assert result.returncode == 1, result.stderr
+    later = json.loads(result.stdout)
+    assert (later["accepted"], later["duplicate"], later["conflict"], later["rejected"]) == (0, 1, 1, 1)
+    canonical_id = first["records"][0]["canonical_event_id"]
+    assert replay["records"][0]["canonical_event_id"] == canonical_id
+    assert [row["status"] for row in later["records"]] == ["duplicate", "conflict", "rejected"]
+    assert [row["canonical_event_id"] for row in later["records"]] == [canonical_id, canonical_id, None]
+    assert later["records"][1]["error_code"] == "source_identity_conflict"
+    saved = _cli(postgres_url, "import-report", later["batch_id"])
+    assert saved.returncode == 0 and json.loads(saved.stdout) == later
+    export = _cli(postgres_url, "export-canonical", later["batch_id"])
+    assert export.returncode == 0 and export.stdout == ""
+
+    engine = make_engine(postgres_url)
+    try:
+        with make_session_factory(engine)() as session:
+            event = session.scalars(select(CanonicalEvent)).one()
+            assert event.id == UUID(canonical_id)
+            assert event.payload["time"]["event_time"] == "2026-12-05T10:00:00.123456789Z"
+            assert event.payload["raw_event"]["payload_sha256"] == sha256(original_bytes).hexdigest()
+            first_row = session.get(SourceImportRow, (UUID(first["batch_id"]), 1))
+            conflict = session.get(SourceImportRow, (UUID(later["batch_id"]), 2))
+            assert first_row.payload == original and first_row.raw_bytes == original_bytes
+            assert conflict.payload == changed and conflict.raw_bytes == changed_bytes
+    finally:
+        engine.dispose()
+
+
+def test_heuristic_link_access_stays_unconfirmed_in_canonical_event(postgres_url, tmp_path):
+    _, access, _ = _read_rows(REFERENCE_CASE / "psl.jsonl")
+    access["interaction"].update(
+        access_classification="suspected_automated", classification_method="heuristic",
+    )
+    source = tmp_path / "access.jsonl"
+    source.write_bytes(json_line(access))
+    result = _cli(postgres_url, "ingest-psl", source)
+    assert result.returncode == 0, result.stderr
+    batch = json.loads(result.stdout)
+    exported = _cli(postgres_url, "export-canonical", batch["batch_id"])
+    assert exported.returncode == 0, exported.stderr
+    canonical = json.loads(exported.stdout)
+    assert canonical["event_type"] == "email.link_accessed"
+    assert canonical["event_outcome"] == "unknown"
+    assert canonical["attributes"]["access_classification"] == "unknown"
+    assert canonical["attributes"]["classification_method"] == "not_assessed"
+
+
+def test_concurrent_batches_deduplicate_overlapping_events(postgres_url):
+    lines = (REFERENCE_CASE / "wazuh.jsonl").read_bytes().splitlines(keepends=True)
+    engine = make_engine(postgres_url)
+    sessions = make_session_factory(engine)
+
+    def import_lines(name, dataset):
+        with sessions.begin() as session:
+            return ingestion.stage_import(session, "wazuh", dataset, name)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(import_lines, "first.jsonl", lines)
+            second = pool.submit(import_lines, "second.jsonl", list(reversed(lines)))
+            manifests = [first.result(timeout=10), second.result(timeout=10)]
+        assert sorted((batch["accepted"], batch["duplicate"]) for batch in manifests) == [(0, 2), (2, 0)]
+        with sessions() as session:
+            assert session.scalar(select(func.count()).select_from(CanonicalEvent)) == 2
+    finally:
+        engine.dispose()
+
+
+def test_0003_import_remains_readable_after_upgrade(postgres_url, monkeypatch):
+    monkeypatch.setenv("SENTINELFLOW_DATABASE_URL", postgres_url.render_as_string(hide_password=False))
+    config = Config(str(ROOT / "alembic.ini"))
+    command.downgrade(config, "0003")
+    engine = make_engine(postgres_url)
+    batch_id = uuid4()
+    source = _read_rows(REFERENCE_CASE / "psl.jsonl")[0]
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(
+                "INSERT INTO source_import_batches (id, connector, input_name, imported_at) "
+                "VALUES (:id, 'psl', 'legacy.jsonl', now())"
+            ), {"id": batch_id})
+            connection.execute(text(
+                "INSERT INTO source_import_rows "
+                "(batch_id, line_number, status, source_event_id, source_instance_id, source_event_type, payload) "
+                "VALUES (:id, 1, 'accepted', :source_id, :instance, :event_type, CAST(:payload AS jsonb))"
+            ), {
+                "id": batch_id, "source_id": source["event_id"],
+                "instance": source["source"]["source_instance_id"],
+                "event_type": source["event_type"], "payload": json.dumps(source),
+            })
+
+        command.upgrade(config, "head")
+        command.check(config)
+        result = _cli(postgres_url, "import-report", batch_id)
+        assert result.returncode == 0, result.stderr
+        report = json.loads(result.stdout)
+        assert report["accepted"] == 1 and report["records"][0]["canonical_event_id"] is None
+        assert _cli(postgres_url, "export-canonical", batch_id).stdout == ""
+
+        with make_session_factory(engine)() as session:
+            legacy = session.get(SourceImportRow, (batch_id, 1))
+            assert legacy.payload == source and legacy.raw_bytes is None
+
+        current = _cli(postgres_url, "ingest-psl", REFERENCE_CASE / "psl.jsonl")
+        assert current.returncode == 0 and json.loads(current.stdout)["accepted"] == 3
     finally:
         engine.dispose()

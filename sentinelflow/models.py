@@ -1,7 +1,10 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text
+from sqlalchemy import (
+    CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, LargeBinary,
+    String, Text, UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -42,12 +45,18 @@ class SourceImportRow(Base):
     __table_args__ = (
         CheckConstraint("line_number > 0", name="ck_source_import_positive_line"),
         CheckConstraint(
-            "(status = 'accepted' AND payload IS NOT NULL AND source_event_id IS NOT NULL "
-            "AND source_instance_id IS NOT NULL AND source_event_type IS NOT NULL "
+            "((status IN ('accepted', 'duplicate', 'conflict') AND payload IS NOT NULL "
+            "AND source_event_id IS NOT NULL AND source_instance_id IS NOT NULL "
+            "AND source_event_type IS NOT NULL "
+            "AND ((status = 'accepted' AND error_code IS NULL AND reason IS NULL) OR "
+            "(status = 'duplicate' AND canonical_event_id IS NOT NULL "
             "AND error_code IS NULL AND reason IS NULL) OR "
+            "(status = 'conflict' AND canonical_event_id IS NOT NULL "
+            "AND error_code IS NOT NULL AND reason IS NOT NULL))) OR "
             "(status = 'rejected' AND payload IS NULL AND source_event_id IS NULL "
             "AND source_instance_id IS NULL AND source_event_type IS NULL "
-            "AND error_code IS NOT NULL AND reason IS NOT NULL)",
+            "AND canonical_event_id IS NULL AND error_code IS NOT NULL AND reason IS NOT NULL)) "
+            "AND ((canonical_event_id IS NULL) = (raw_bytes IS NULL))",
             name="ck_source_import_row_outcome",
         ),
     )
@@ -56,10 +65,33 @@ class SourceImportRow(Base):
         ForeignKey("source_import_batches.id", ondelete="CASCADE"), primary_key=True
     )
     line_number: Mapped[int] = mapped_column(primary_key=True)
-    status: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(16))
     source_event_id: Mapped[str | None] = mapped_column(String(512))
     source_instance_id: Mapped[str | None] = mapped_column(String(256))
     source_event_type: Mapped[str | None] = mapped_column(String(128))
     error_code: Mapped[str | None] = mapped_column(String(40))
     reason: Mapped[str | None] = mapped_column(Text)
     payload: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+
+    canonical_event_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("canonical_events.id", name="fk_source_import_canonical_event", use_alter=True)
+    )
+    raw_bytes: Mapped[bytes | None] = mapped_column(LargeBinary)
+
+
+class CanonicalEvent(Base):
+    __tablename__ = "canonical_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["origin_batch_id", "origin_line_number"],
+            ["source_import_rows.batch_id", "source_import_rows.line_number"],
+            name="fk_canonical_event_origin", deferrable=True, initially="DEFERRED",
+        ),
+        UniqueConstraint("origin_batch_id", "origin_line_number", name="uq_canonical_event_origin"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    origin_batch_id: Mapped[UUID]
+    origin_line_number: Mapped[int]
+    source_payload_sha256: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict] = mapped_column(JSONB)
