@@ -93,6 +93,20 @@ The complete Task 02 case produced seven graph nodes and matched all seven label
 
 Twenty-three PostgreSQL integration tests and the contract validator passed. The [CLI graph walkthrough](../README.md#通过-cli-生成证据图谱) reproduces the snapshot and evidence exports.
 
+## Task 09 read-only investigation API (D09)
+
+The reference case can be followed from the case list to its saved graph and timeline. All seven confirmed edges resolve to scoped evidence details. Verified downloads matched the five original event lines and the original scenario byte-for-byte.
+
+| Acceptance check | Observed result |
+|---|---|
+| Case and timeline pages | Empty pages returned `200` with empty items. Pagination retained UTC order through nanosecond differences. |
+| IDs and scope | Malformed parameters returned `422`. Unknown snapshots and evidence outside the selected batches returned `404`. |
+| Evidence without a graph edge | Lifecycle timeline events could still be traced and downloaded within the case. |
+| Integrity failure | Changed event and scenario bytes were flagged in evidence details. The raw endpoint returned `409`. A recomputed event digest still failed comparison against the snapshot digest. |
+| Read-only API | The investigation routes exposed GET operations. Write attempts returned `405`. |
+
+Twenty-seven PostgreSQL integration tests and the contract validator passed. The [API walkthrough](../README.md#使用只读调查-api) gives the commands.
+
 [psl-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/psl.jsonl
 [terminal-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/terminal.jsonl
 [import-manifests]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/imports/task04/manifests.json

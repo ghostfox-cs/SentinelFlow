@@ -1,9 +1,8 @@
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from html import escape
 from pathlib import Path
 from string import Template
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -15,10 +14,12 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from sentinelflow import __version__, lab
 from sentinelflow.database import database_url, make_engine, make_session_factory
+from sentinelflow.investigation import router as investigation_router
 from sentinelflow.models import (
     Campaign, CanonicalEvent, EvidenceVerification, GraphSnapshot, LabEvent, SourceImportBatch, SourceImportRow,
 )
 from sentinelflow.serialization import json_line
+from sentinelflow.web import Database
 
 PAGE = Template((Path(__file__).parent / "templates/lab.html").read_text(encoding="utf-8"))
 
@@ -39,14 +40,6 @@ def page(title: str, body: str) -> HTMLResponse:
 
 def post_button(path: str, label: str) -> str:
     return f'<form action="{escape(path)}" method="post"><button>{escape(label)}</button></form>'
-
-
-def session_for(request: Request) -> Iterator[Session]:
-    with request.app.state.sessions.begin() as session:
-        yield session
-
-
-Database = Annotated[Session, Depends(session_for, scope="function")]
 
 
 def _require_local_post(request: Request) -> None:
@@ -93,6 +86,7 @@ def create_app(url: str | None = None) -> FastAPI:
     )
     app.state.sessions = make_session_factory(engine)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+    app.include_router(investigation_router)
 
     @app.get("/health")
     def health():
