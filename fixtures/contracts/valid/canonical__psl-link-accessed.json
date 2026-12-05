@@ -1,0 +1,50 @@
+{
+  "schema_version": "1.0.0",
+  "event_id": "5a2d8f0e-4c3d-4a11-9c7b-1f3e2d4a5b6c",
+  "event_kind": "simulation",
+  "event_category": "email",
+  "event_type": "email.link_accessed",
+  "event_action": "link_access",
+  "event_outcome": "unknown",
+  "source": {
+    "source_id": "src-psl-local",
+    "source_type": "phishing_simulation_lab",
+    "source_name": "SentinelFlow PSL",
+    "source_event_id": "9c8d7e6f-5a4b-4321-8c9d-0e1f2a3b4c5d",
+    "source_event_id_quality": "source_reported",
+    "source_instance_id": "psl-dev-01"
+  },
+  "time": {
+    "event_time": "2026-12-05T10:05:00Z",
+    "event_time_quality": "source_reported",
+    "collected_at": "2026-12-05T10:05:01Z",
+    "normalized_at": "2026-12-05T10:05:02Z"
+  },
+  "normalization": {
+    "normalizer_name": "wazuh-normalizer",
+    "normalizer_version": "0.1.0",
+    "normalization_status": "complete",
+    "warnings": []
+  },
+  "raw_event": {
+    "raw_event_id": "raw-psl-0002",
+    "payload_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "storage_ref": "raw://psl/2026/12/05/raw-psl-0002",
+    "media_type": "application/json",
+    "encoding": "utf-8"
+  },
+  "entities": [
+    {
+      "entity_id": "participant:participant-001",
+      "entity_type": "user",
+      "role": "subject",
+      "identity_scope": "psl-local"
+    }
+  ],
+  "evidence_refs": [],
+  "attributes": {
+    "campaign_id": "camp-lab-001",
+    "tracking_token_id": "tok-id-0001",
+    "access_classification": "unknown"
+  }
+}

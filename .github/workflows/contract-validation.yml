@@ -1,0 +1,48 @@
+name: Contract Validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "schemas/**"
+      - "fixtures/contracts/**"
+      - "scripts/validate_contracts.py"
+      - "requirements-contracts.txt"
+      - ".github/workflows/contract-validation.yml"
+  push:
+    branches: [main, "phase-1/contract-first-v0.1"]
+    paths:
+      - "schemas/**"
+      - "fixtures/contracts/**"
+      - "scripts/validate_contracts.py"
+      - "requirements-contracts.txt"
+      - ".github/workflows/contract-validation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate-contracts:
+    name: Validate JSON Schema contracts and fixtures
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure Git object format for this repository
+        run: git config --global init.defaultObjectFormat sha256
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-contracts.txt
+
+      - name: Install contract validation dependencies
+        run: python -m pip install -r requirements-contracts.txt
+
+      - name: Validate schemas and fixtures
+        run: python scripts/validate_contracts.py
