@@ -26,6 +26,9 @@ jobs:
     name: Validate JSON Schema contracts and fixtures
     runs-on: ubuntu-latest
     steps:
+      - name: Configure Git object format for this repository
+        run: git config --global init.defaultObjectFormat sha256
+
       - name: Check out repository
         uses: actions/checkout@v4
         with:
