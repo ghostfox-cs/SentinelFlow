@@ -38,6 +38,15 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
 
+      - name: Verify checked-out revision and record dataset lock
+        env:
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          mkdir -p acceptance-output
+          git rev-parse HEAD > acceptance-output/revision.txt
+          sha256sum fixtures/benchmark/v0.1/sha256.json > acceptance-output/dataset-sha256.txt
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
