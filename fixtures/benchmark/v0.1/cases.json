@@ -1,0 +1,350 @@
+{
+  "version": "0.1",
+  "seed": 7607,
+  "rows": {
+    "submit": {
+      "reference": "psl:1"
+    },
+    "access": {
+      "reference": "psl:2"
+    },
+    "report": {
+      "reference": "psl:3"
+    },
+    "process": {
+      "reference": "wazuh:1"
+    },
+    "connection": {
+      "reference": "wazuh:2"
+    },
+    "scanner": {
+      "reference": "psl:2",
+      "set": {
+        "interaction.access_classification": "suspected_automated",
+        "interaction.classification_method": "heuristic"
+      }
+    },
+    "unrelated_process": {
+      "reference": "wazuh:1",
+      "set": {
+        "manager.name": "unrelated-manager"
+      }
+    },
+    "unrelated_connection": {
+      "reference": "wazuh:2",
+      "set": {
+        "manager.name": "unrelated-manager"
+      }
+    },
+    "peer_connection": {
+      "reference": "wazuh:2",
+      "new_id": true,
+      "set": {
+        "agent.id": "002",
+        "timestamp": "2026-12-05T18:00:16.750+0800",
+        "data.win.eventdata.utcTime": "2026-12-05 10:00:16.625",
+        "data.win.system.systemTime": "2026-12-05T10:00:16.6260000Z"
+      }
+    },
+    "changed_submission": {
+      "reference": "psl:1",
+      "set": {
+        "emitted_at": "2026-12-05T10:00:09Z"
+      }
+    },
+    "missing_time": {
+      "reference": "psl:1",
+      "new_id": true,
+      "remove": [
+        "occurred_at"
+      ]
+    },
+    "invalid_time": {
+      "reference": "wazuh:2",
+      "new_id": true,
+      "set": {
+        "data.win.eventdata.utcTime": "invalid-time"
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "complete",
+      "category": "positive",
+      "batches": [
+        [
+          "psl",
+          [
+            "submit",
+            "access",
+            "report"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "process",
+            "connection"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "partial",
+      "category": "partial",
+      "batches": [
+        [
+          "psl",
+          [
+            "submit",
+            "access",
+            "report"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "connection"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "no-access",
+      "category": "negative",
+      "batches": [
+        [
+          "psl",
+          [
+            "submit",
+            "report"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "process",
+            "connection"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "scanner-access",
+      "category": "negative",
+      "batches": [
+        [
+          "psl",
+          [
+            "submit",
+            "scanner",
+            "report"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "process",
+            "connection"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "nearby-unrelated",
+      "category": "negative",
+      "batches": [
+        [
+          "psl",
+          [
+            "submit",
+            "access",
+            "report"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "unrelated_process",
+            "unrelated_connection"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "shared-ip",
+      "category": "negative",
+      "batches": [
+        [
+          "psl",
+          [
+            "submit",
+            "access",
+            "report"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "process",
+            "connection",
+            "peer_connection"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "no-sysmon",
+      "category": "negative",
+      "batches": [
+        [
+          "psl",
+          [
+            "submit",
+            "access",
+            "report"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "duplicate-import",
+      "category": "negative",
+      "batches": [
+        [
+          "psl",
+          [
+            "submit",
+            "access",
+            "report"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "process",
+            "connection"
+          ]
+        ],
+        [
+          "psl",
+          [
+            "submit",
+            "access",
+            "report"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "process",
+            "connection"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "identity-conflict",
+      "category": "negative",
+      "batches": [
+        [
+          "psl",
+          [
+            "submit",
+            "access",
+            "report"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "process",
+            "connection"
+          ]
+        ],
+        [
+          "psl",
+          [
+            "changed_submission"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "bad-time",
+      "category": "negative",
+      "batches": [
+        [
+          "psl",
+          [
+            "submit",
+            "access",
+            "report",
+            "missing_time"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "process",
+            "connection",
+            "invalid_time"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "late-arrival",
+      "category": "negative",
+      "batches": [
+        [
+          "psl",
+          [
+            "report"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "connection"
+          ]
+        ],
+        [
+          "psl",
+          [
+            "access",
+            "submit"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "process"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "altered-source",
+      "category": "negative",
+      "batches": [
+        [
+          "psl",
+          [
+            "submit",
+            "access",
+            "report"
+          ]
+        ],
+        [
+          "wazuh",
+          [
+            "process",
+            "connection"
+          ]
+        ]
+      ],
+      "altered_row": "process"
+    }
+  ]
+}
