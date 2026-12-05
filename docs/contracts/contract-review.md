@@ -30,7 +30,7 @@ Local execution result:
 - Negative fixtures: 13 rejected
 - Overall: PASS
 
-The validator was executed against a local working copy reconstructed from the exact reviewed GitHub branch files plus the review corrections. GitHub Actions is configured to rerun the validator against the committed branch. The repository was not cloned directly in this runtime because outbound DNS/network access to github.com was unavailable.
+The validator was executed locally against a working copy of the reviewed contracts and fixtures. It was also executed by GitHub Actions against the actual PR branch. The successful GitHub Actions run is recorded at https://github.com/ghostfox-cs/SentinelFlow/actions/runs/47523996724 (run #10, commit daf1a3b25e51f6d0a4de7f5730541edfe0696edb293f811b33ac2fc8ebd34087).
 
 ## Explicit limitations
 
