@@ -11,6 +11,7 @@
     "source_type": "wazuh",
     "source_name": "Wazuh Lab",
     "source_event_id": "wazuh-alert-0001",
+    "source_event_id_quality": "source_reported",
     "source_instance_id": "wazuh-manager-lab"
   },
   "time": {
@@ -33,10 +34,22 @@
     "encoding": "utf-8"
   },
   "entities": [
-    { "entity_id": "host:lab-win-01", "entity_type": "host", "role": "subject", "identity_scope": "lab" },
-    { "entity_id": "process:sysmon-1234", "entity_type": "process", "role": "object", "identity_scope": "lab" }
+    {
+      "entity_id": "host:lab-win-01",
+      "entity_type": "host",
+      "role": "subject",
+      "identity_scope": "lab"
+    },
+    {
+      "entity_id": "process:sysmon-1234",
+      "entity_type": "process",
+      "role": "object",
+      "identity_scope": "lab"
+    }
   ],
-  "evidence_refs": ["evd-0001"],
+  "evidence_refs": [
+    "evd-0001"
+  ],
   "attributes": {
     "process_name": "notepad.exe",
     "process_id": 1234

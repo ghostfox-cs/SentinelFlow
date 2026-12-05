@@ -1,18 +1,18 @@
 {
   "schema_version": "1.0.0",
-  "event_id": "9c8d7e6f-5a4b-4321-8c9d-0e1f2a3b4c5d",
+  "event_id": "8b7c6d5e-4f3a-4210-9b8c-7d6e5f4a3b2c",
   "event_type": "link.accessed",
-  "occurred_at": "2026-12-05T10:05:00Z",
-  "emitted_at": "2026-12-05T10:05:00Z",
+  "occurred_at": "2026-12-05T10:00:00Z",
+  "emitted_at": "2026-12-05T10:00:01Z",
   "source": {
     "source_id": "src-psl-local",
     "source_type": "phishing_simulation_lab",
-    "source_instance_id": "psl-dev-01",
-    "source_event_id": "psl-event-0002"
+    "source_instance_id": "psl-dev-01"
   },
   "campaign": {
     "campaign_id": "camp-lab-001",
     "campaign_type": "awareness_simulation",
+    "scenario_id": "scenario-basic-01",
     "environment": "local_mailpit"
   },
   "recipient": {

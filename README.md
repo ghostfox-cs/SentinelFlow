@@ -8,7 +8,7 @@ SentinelFlow is developed in phases. Phase 1 establishes a trustworthy cross-lay
 ## Current status
 
 - Phase 1: Contract-First Development
-- Contract schemas: v1.0.0 review candidate
+- Contracts: v1.0.0 reviewed and frozen as the Phase 1 implementation baseline
 - Application implementation: not started
 - Model training: out of Phase 1 scope
 
@@ -17,7 +17,7 @@ SentinelFlow is developed in phases. Phase 1 establishes a trustworthy cross-lay
 - `schemas/v1/`: versioned JSON Schema contracts
 - `fixtures/contracts/`: positive and negative contract fixtures
 - `docs/architecture/`: Phase 1 architecture and data flow
-- `docs/contracts/`: provenance, versioning, and validation rules
+- `docs/contracts/`: provenance, versioning, mapping, and validation rules
 - `docs/decisions/`: architecture decision records
 - `scripts/`: contract validation utilities
 
@@ -31,7 +31,8 @@ python scripts/validate_contracts.py
 ## Principles
 
 - Preserve raw source payloads separately from normalized events.
-- Every normalized event retains source identity and raw-event provenance.
+- Every normalized event retains source identity and a raw-event reference.
+- Flexible attributes/extensions reject sensitive key names recursively; application-level redaction remains mandatory.
 - Every graph relationship must be evidence-backed or have a documented derivation.
 - Temporal proximity is not causality.
 - Missing telemetry is a coverage gap, not proof of absence.

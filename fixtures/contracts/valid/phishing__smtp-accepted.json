@@ -7,8 +7,7 @@
   "source": {
     "source_id": "src-psl-local",
     "source_type": "phishing_simulation_lab",
-    "source_instance_id": "psl-dev-01",
-    "source_event_id": "psl-event-0001"
+    "source_instance_id": "psl-dev-01"
   },
   "campaign": {
     "campaign_id": "camp-lab-001",
@@ -18,13 +17,11 @@
   },
   "recipient": {
     "recipient_id": "participant-001",
-    "recipient_classification": "synthetic",
-    "cohort_id": "cohort-local"
+    "recipient_classification": "synthetic"
   },
   "message": {
     "message_id": "msg-0001",
-    "template_id": "template-awareness-01",
-    "smtp_message_id": "<local-0001@mailpit>"
+    "template_id": "template-awareness-01"
   },
   "delivery": {
     "sink_id": "mailpit-local",

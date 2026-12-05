@@ -5,69 +5,301 @@
   "description": "Version 1.0.0 canonical envelope for normalized source observations and simulation events. Raw source payloads remain separately preserved and referenced.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "event_id", "event_kind", "event_category", "event_type", "event_action", "event_outcome", "source", "time", "normalization", "raw_event", "entities", "evidence_refs", "attributes"],
+  "required": [
+    "schema_version",
+    "event_id",
+    "event_kind",
+    "event_category",
+    "event_type",
+    "event_action",
+    "event_outcome",
+    "source",
+    "time",
+    "normalization",
+    "raw_event",
+    "entities",
+    "evidence_refs",
+    "attributes"
+  ],
   "properties": {
-    "schema_version": { "const": "1.0.0" },
-    "event_id": { "type": "string", "format": "uuid", "description": "SentinelFlow-generated immutable identifier for this normalized event." },
-    "event_kind": { "type": "string", "enum": ["telemetry", "simulation", "system"] },
-    "event_category": { "type": "string", "enum": ["email", "process", "file", "network", "dns", "authentication", "identity", "alert", "system", "other"] },
-    "event_type": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$", "maxLength": 128 },
-    "event_action": { "type": "string", "minLength": 1, "maxLength": 128 },
-    "event_outcome": { "type": "string", "enum": ["success", "failure", "unknown", "not_applicable"] },
-    "message": { "type": "string", "maxLength": 4096 },
-    "tenant_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "event_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "SentinelFlow-generated immutable identifier for this normalized event."
+    },
+    "event_kind": {
+      "type": "string",
+      "enum": [
+        "telemetry",
+        "simulation",
+        "system"
+      ]
+    },
+    "event_category": {
+      "type": "string",
+      "enum": [
+        "email",
+        "process",
+        "file",
+        "network",
+        "dns",
+        "authentication",
+        "identity",
+        "alert",
+        "system",
+        "other"
+      ]
+    },
+    "event_type": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
+      "maxLength": 128
+    },
+    "event_action": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "event_outcome": {
+      "type": "string",
+      "enum": [
+        "success",
+        "failure",
+        "unknown",
+        "not_applicable"
+      ]
+    },
+    "message": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
     "source": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["source_id", "source_type", "source_name", "source_event_id"],
+      "required": [
+        "source_id",
+        "source_type",
+        "source_name",
+        "source_event_id",
+        "source_event_id_quality"
+      ],
       "properties": {
-        "source_id": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Stable SentinelFlow registration ID for the configured source instance." },
-        "source_type": { "type": "string", "enum": ["phishing_simulation_lab", "wazuh", "sysmon", "siem", "endpoint_agent", "network_sensor", "identity_provider", "other"] },
-        "source_name": { "type": "string", "minLength": 1, "maxLength": 256 },
-        "source_event_id": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Original event identifier assigned by the source. It is not replaced by event_id." },
-        "source_instance_id": { "type": "string", "minLength": 1, "maxLength": 256 },
-        "source_event_version": { "type": "string", "maxLength": 128 },
-        "collector_id": { "type": "string", "maxLength": 256 }
+        "source_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Stable SentinelFlow registration ID for the configured source instance."
+        },
+        "source_type": {
+          "type": "string",
+          "enum": [
+            "phishing_simulation_lab",
+            "wazuh",
+            "sysmon",
+            "siem",
+            "endpoint_agent",
+            "network_sensor",
+            "identity_provider",
+            "other"
+          ]
+        },
+        "source_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "source_event_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Stable identifier for the source record. Use the native source ID when available; otherwise use a deterministic collector-generated identifier and mark its quality."
+        },
+        "source_event_id_quality": {
+          "type": "string",
+          "enum": [
+            "source_reported",
+            "collector_generated"
+          ],
+          "description": "Whether source_event_id came from the producer or was deterministically generated by the collector."
+        },
+        "source_instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "source_event_version": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "collector_id": {
+          "type": "string",
+          "maxLength": 256
+        }
       }
     },
     "time": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["event_time", "event_time_quality", "collected_at", "normalized_at"],
+      "required": [
+        "event_time",
+        "event_time_quality",
+        "collected_at",
+        "normalized_at"
+      ],
       "properties": {
-        "event_time": { "type": ["string", "null"], "format": "date-time", "description": "Source-reported event occurrence time. Null when no defensible occurrence timestamp is available." },
-        "event_time_quality": { "type": "string", "enum": ["source_reported", "collector_observed", "derived", "unknown"] },
-        "collected_at": { "type": "string", "format": "date-time", "description": "Time the collector received or retrieved the source record." },
-        "normalized_at": { "type": "string", "format": "date-time", "description": "Time this canonical event was produced." }
+        "event_time": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "description": "Best available timestamp for the event occurrence. event_time_quality identifies whether it was source-reported, collector-observed, or derived. Null only when no defensible occurrence timestamp is available."
+        },
+        "event_time_quality": {
+          "type": "string",
+          "enum": [
+            "source_reported",
+            "collector_observed",
+            "derived",
+            "unknown"
+          ]
+        },
+        "collected_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Time the collector received or retrieved the source record."
+        },
+        "normalized_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Time this canonical event was produced."
+        }
       },
       "allOf": [
         {
-          "if": { "properties": { "event_time": { "type": "null" } }, "required": ["event_time"] },
-          "then": { "properties": { "event_time_quality": { "const": "unknown" } } }
+          "if": {
+            "properties": {
+              "event_time": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "event_time"
+            ]
+          },
+          "then": {
+            "properties": {
+              "event_time_quality": {
+                "const": "unknown"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event_time_quality": {
+                "const": "unknown"
+              }
+            },
+            "required": [
+              "event_time_quality"
+            ]
+          },
+          "then": {
+            "properties": {
+              "event_time": {
+                "type": "null"
+              }
+            }
+          }
         }
       ]
     },
     "normalization": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["normalizer_name", "normalizer_version", "normalization_status", "warnings"],
+      "required": [
+        "normalizer_name",
+        "normalizer_version",
+        "normalization_status",
+        "warnings"
+      ],
       "properties": {
-        "normalizer_name": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "normalizer_version": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "normalization_status": { "type": "string", "enum": ["complete", "partial"] },
-        "warnings": { "type": "array", "items": { "type": "string", "maxLength": 1024 } }
+        "normalizer_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "normalizer_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "normalization_status": {
+          "type": "string",
+          "enum": [
+            "complete",
+            "partial"
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 1024
+          }
+        }
       }
     },
     "raw_event": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["raw_event_id", "payload_sha256", "storage_ref", "media_type", "encoding"],
+      "required": [
+        "raw_event_id",
+        "payload_sha256",
+        "storage_ref",
+        "media_type",
+        "encoding"
+      ],
       "properties": {
-        "raw_event_id": { "type": "string", "minLength": 1, "maxLength": 256 },
-        "payload_sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$", "description": "Digest of payload bytes as captured. This is a post-collection integrity check, not proof of source authenticity." },
-        "storage_ref": { "type": "string", "minLength": 1, "maxLength": 2048, "description": "Opaque internal reference to separately retained raw payload bytes." },
-        "media_type": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "encoding": { "type": "string", "enum": ["utf-8", "base64", "binary"] }
+        "raw_event_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "payload_sha256": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{64}$",
+          "description": "Digest of payload bytes as captured. This is a post-collection integrity check, not proof of source authenticity."
+        },
+        "storage_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "Opaque internal reference to separately retained raw payload bytes."
+        },
+        "media_type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "encoding": {
+          "type": "string",
+          "enum": [
+            "utf-8",
+            "base64",
+            "binary"
+          ]
+        }
       }
     },
     "entities": {
@@ -75,30 +307,133 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["entity_id", "entity_type", "role"],
+        "required": [
+          "entity_id",
+          "entity_type",
+          "role"
+        ],
         "properties": {
-          "entity_id": { "type": "string", "minLength": 1, "maxLength": 256 },
-          "entity_type": { "type": "string", "enum": ["user", "host", "ip", "domain", "url", "file", "process", "email", "mailbox", "cloud_account", "certificate", "other"] },
-          "role": { "type": "string", "minLength": 1, "maxLength": 64 },
-          "identity_scope": { "type": "string", "maxLength": 256, "description": "Optional namespace used to avoid unsafe cross-domain identity merging." }
+          "entity_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "entity_type": {
+            "type": "string",
+            "enum": [
+              "user",
+              "host",
+              "ip",
+              "domain",
+              "url",
+              "file",
+              "process",
+              "email",
+              "mailbox",
+              "cloud_account",
+              "certificate",
+              "other"
+            ]
+          },
+          "role": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "identity_scope": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Optional namespace used to avoid unsafe cross-domain identity merging."
+          }
         }
       }
     },
     "evidence_refs": {
       "type": "array",
       "uniqueItems": true,
-      "items": { "type": "string", "minLength": 1, "maxLength": 256 },
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
       "description": "References to evidence records associated with this event."
     },
     "attributes": {
       "type": "object",
       "description": "Normalized, source-independent event attributes. Apply data minimization and redaction before persisting sensitive values.",
-      "additionalProperties": true
+      "propertyNames": {
+        "allOf": [
+          {
+            "pattern": "^[a-z][a-z0-9_.-]*$"
+          },
+          {
+            "not": {
+              "pattern": "(password|passwd|passphrase|secret|credential|authorization|cookie|session[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key|api[_-]?key|client[_-]?secret|signed[_-]?url|tracking[_-]?url|(^|[_-])token$|mfa|otp)"
+            }
+          }
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/safeValue"
+      }
     },
     "extensions": {
       "type": "object",
       "description": "Namespaced extension data. Do not use this to bypass the canonical contract.",
-      "additionalProperties": true
+      "propertyNames": {
+        "allOf": [
+          {
+            "pattern": "^[a-z][a-z0-9_.-]*$"
+          },
+          {
+            "not": {
+              "pattern": "(password|passwd|passphrase|secret|credential|authorization|cookie|session[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key|api[_-]?key|client[_-]?secret|signed[_-]?url|tracking[_-]?url|(^|[_-])token$|mfa|otp)"
+            }
+          }
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/safeValue"
+      }
+    }
+  },
+  "$defs": {
+    "safeValue": {
+      "anyOf": [
+        {
+          "type": [
+            "string",
+            "number",
+            "integer",
+            "boolean",
+            "null"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/safeValue"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "allOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_.-]*$"
+              },
+              {
+                "not": {
+                  "pattern": "(password|passwd|passphrase|secret|credential|authorization|cookie|session[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key|api[_-]?key|client[_-]?secret|signed[_-]?url|tracking[_-]?url|(^|[_-])token$|mfa|otp)"
+                }
+              }
+            ]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/safeValue"
+          }
+        }
+      ]
     }
   }
 }
