@@ -203,3 +203,4 @@ set "SENTINELFLOW_TEST_DATABASE_URL=postgresql+psycopg://user:password@127.0.0.1
 - [一期架构与数据流](docs/architecture.md)
 - [数据契约、导入格式与参考样本](docs/data-contracts.md)
 - [里程碑验收与复现方法](docs/verification.md)
+- [v0.1.0-rc.1 候选版本与结项复验](docs/release-v0.1.0-rc.1.md)
