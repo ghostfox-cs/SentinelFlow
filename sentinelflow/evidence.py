@@ -29,7 +29,7 @@ def _origin_query():
     )
 
 
-def _batch_origins(session: Session, batch_id: UUID):
+def batch_origins(session: Session, batch_id: UUID):
     statement = (
         _origin_query()
         .where(CanonicalEvent.origin_batch_id == batch_id)
@@ -100,7 +100,7 @@ def evidence_manifest(session: Session, batch_id: UUID) -> dict | None:
     batch = session.get(SourceImportBatch, batch_id)
     if batch is None:
         return None
-    records = [_reference(event, row) for event, row in _batch_origins(session, batch.id)]
+    records = [_reference(event, row) for event, row in batch_origins(session, batch.id)]
     return _manifest(batch, records)
 
 
@@ -136,7 +136,7 @@ def verify_evidence(
 
     candidates = enumerate(source_lines, start=1) if source_lines is not None else None
     records = []
-    for event, row in _batch_origins(session, batch.id):
+    for event, row in batch_origins(session, batch.id):
         record = _reference(event, row)
         expected = record["expected_sha256"]
         stored = _check_bytes(row.raw_bytes if row else None, expected)
@@ -179,10 +179,13 @@ def export_evidence(session: Session, event_id: UUID) -> bytes | None:
     ).one_or_none()
     if origin is None:
         return None
-    event, row = origin
+    return verified_source_bytes(*origin)
+
+
+def verified_source_bytes(event: CanonicalEvent, row: SourceImportRow | None) -> bytes:
     reference = _reference(event, row)
     raw = row.raw_bytes if row else None
     check = _check_bytes(raw, reference["expected_sha256"])
-    if reference["link_status"] != "linked" or check["status"] != "verified":
+    if raw is None or reference["link_status"] != "linked" or check["status"] != "verified":
         raise EvidenceIntegrityError("Source evidence failed verification")
     return raw
