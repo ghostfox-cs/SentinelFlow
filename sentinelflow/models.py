@@ -95,3 +95,12 @@ class CanonicalEvent(Base):
     origin_line_number: Mapped[int]
     source_payload_sha256: Mapped[str] = mapped_column(String(64))
     payload: Mapped[dict] = mapped_column(JSONB)
+
+
+class EvidenceVerification(Base):
+    __tablename__ = "evidence_verifications"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    batch_id: Mapped[UUID] = mapped_column(ForeignKey("source_import_batches.id"))
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    results: Mapped[dict] = mapped_column(JSONB)

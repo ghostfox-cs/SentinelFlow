@@ -10,9 +10,9 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 
-from sentinelflow import ingestion
+from sentinelflow import evidence, ingestion
 from sentinelflow.contracts import ROOT, validate_event
 from sentinelflow.database import make_engine, make_session_factory
 from sentinelflow.main import create_app
@@ -21,11 +21,11 @@ from sentinelflow.replay import REFERENCE_CASE
 from sentinelflow.serialization import json_line
 
 
-def _cli(database, *args):
+def _cli(database, *args, decode_output=True):
     env = {**os.environ, "SENTINELFLOW_DATABASE_URL": database.render_as_string(hide_password=False)}
     return subprocess.run(
         [sys.executable, "-m", "sentinelflow.cli", *map(str, args)],
-        cwd=ROOT, env=env, capture_output=True, text=True, timeout=15, check=False,
+        cwd=ROOT, env=env, capture_output=True, text=decode_output, timeout=15, check=False,
     )
 
 
@@ -89,6 +89,7 @@ def test_cli_accepts_reference_and_lab_exports(postgres_url, tmp_path):
                 assert event["event_id"] == row["canonical_event_id"]
                 assert event["source"]["source_event_id"] == row["source_event_id"]
                 assert event["raw_event"]["storage_ref"] == f"import://{batch_id}/{row['line']}"
+                assert event["evidence_refs"] == [f"{batch_id}:{row['line']}"]
                 assert event["raw_event"]["payload_sha256"] == sha256(source_line).hexdigest()
                 expected = golden.get(row["source_event_id"])
                 if expected:
@@ -311,5 +312,128 @@ def test_0003_import_remains_readable_after_upgrade(postgres_url, monkeypatch):
 
         current = _cli(postgres_url, "ingest-psl", REFERENCE_CASE / "psl.jsonl")
         assert current.returncode == 0 and json.loads(current.stdout)["accepted"] == 3
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(("connector", "count"), [("wazuh", 2), ("psl", 3)])
+def test_evidence_cli_locates_originals_and_rejects_changed_files(postgres_url, tmp_path, connector, count):
+    source = REFERENCE_CASE / f"{connector}.jsonl"
+    imported = _cli(postgres_url, f"ingest-{connector}", source)
+    assert imported.returncode == 0, imported.stderr
+    batch_id = json.loads(imported.stdout)["batch_id"]
+
+    report = _cli(postgres_url, "evidence-manifest", batch_id)
+    assert report.returncode == 0, report.stderr
+    manifest = json.loads(report.stdout)
+    assert manifest["input_name"] == source.name
+    assert manifest["canonical_events"] == manifest["linked"] == count
+    assert manifest["source_coverage"] == 1.0
+    for number, (record, line) in enumerate(
+        zip(manifest["records"], source.read_bytes().splitlines(), strict=True), start=1,
+    ):
+        assert record["storage_ref"] == f"import://{batch_id}/{number}"
+        assert record["evidence_id"] == f"{batch_id}:{number}"
+        assert record["expected_sha256"] == sha256(line).hexdigest()
+
+    first_event = manifest["records"][0]["event_id"]
+    exported = _cli(postgres_url, "export-evidence", first_event, decode_output=False)
+    assert exported.returncode == 0, exported.stderr
+    assert exported.stdout == source.read_bytes().splitlines()[0]
+
+    verified = _cli(postgres_url, "verify-evidence", batch_id, "--file", source)
+    assert verified.returncode == 0, verified.stderr
+    original = json.loads(verified.stdout)
+    assert original["status"] == "passed" and original["verified"] == count
+    assert all(row["stored"]["status"] == row["file"]["status"] == "verified" for row in original["records"])
+
+    altered = tmp_path / "changed.jsonl"
+    altered.write_bytes(b" " + source.read_bytes())
+    checked = _cli(postgres_url, "verify-evidence", batch_id, "--file", altered)
+    assert checked.returncode == 1, checked.stderr
+    failed = json.loads(checked.stdout)
+    assert failed["status"] == "failed" and failed["failed"] == 1
+    assert failed["records"][0]["stored"]["status"] == "verified"
+    assert failed["records"][0]["file"]["status"] == "hash_mismatch"
+    assert all(row["verified"] for row in failed["records"][1:])
+
+    for result in (original, failed):
+        saved = _cli(postgres_url, "evidence-report", result["verification_id"])
+        assert saved.returncode == 0 and json.loads(saved.stdout) == result
+
+
+def test_evidence_preserves_bom_and_mixed_line_positions_and_detects_database_changes(postgres_url):
+    first, second = (REFERENCE_CASE / "wazuh.jsonl").read_bytes().splitlines()
+    original = [b"\xef\xbb\xbf" + first + b"\r\n", b"bad JSON\r\n", second + b"\n"]
+    engine = make_engine(postgres_url)
+    sessions = make_session_factory(engine)
+    try:
+        with sessions.begin() as session:
+            report = ingestion.stage_import(session, "wazuh", original, "mixed.jsonl")
+        batch_id = UUID(report["batch_id"])
+        first_event = UUID(report["records"][0]["canonical_event_id"])
+        with sessions.begin() as session:
+            good = evidence.verify_evidence(session, batch_id, original)
+            truncated = evidence.verify_evidence(session, batch_id, original[:2])
+            assert good["status"] == "passed"
+            assert [row["line"] for row in good["records"]] == [1, 3]
+            assert good["records"][0]["expected_sha256"] == sha256(b"\xef\xbb\xbf" + first).hexdigest()
+            assert truncated["records"][1]["file"]["status"] == "missing"
+            assert truncated["status"] == "failed"
+
+        with sessions.begin() as session:
+            session.execute(
+                update(SourceImportRow)
+                .where(SourceImportRow.batch_id == batch_id, SourceImportRow.line_number == 1)
+                .values(raw_bytes=b"changed after capture")
+            )
+        with sessions.begin() as session:
+            changed = evidence.verify_evidence(session, batch_id, original)
+            assert changed["records"][0]["stored"]["status"] == "hash_mismatch"
+            assert changed["records"][0]["file"]["status"] == "verified"
+            assert changed["status"] == "failed" and changed["source_coverage"] == 1.0
+            assert evidence.evidence_report(session, UUID(good["verification_id"])) == good
+            with pytest.raises(evidence.EvidenceIntegrityError):
+                evidence.export_evidence(session, first_event)
+
+        with sessions.begin() as session:
+            row = session.get(SourceImportRow, (batch_id, 1))
+            row.raw_bytes = b"\xef\xbb\xbf" + first
+            event = session.get(CanonicalEvent, first_event)
+            event.payload = {**event.payload, "evidence_refs": []}
+        with sessions.begin() as session:
+            broken_link = evidence.verify_evidence(session, batch_id, original)
+            assert broken_link["status"] == "failed" and broken_link["source_coverage"] == 0.5
+            assert broken_link["records"][0]["link_status"] == "invalid_reference"
+            assert broken_link["records"][0]["stored"]["status"] == "verified"
+    finally:
+        engine.dispose()
+
+
+def test_evidence_upgrade_links_task05_events_and_empty_batches_do_not_pass(postgres_url, monkeypatch):
+    monkeypatch.setenv("SENTINELFLOW_DATABASE_URL", postgres_url.render_as_string(hide_password=False))
+    config = Config(str(ROOT / "alembic.ini"))
+    command.downgrade(config, "0004")
+    engine = make_engine(postgres_url)
+    sessions = make_session_factory(engine)
+    source = (REFERENCE_CASE / "psl.jsonl").read_bytes().splitlines(keepends=True)
+    try:
+        with sessions.begin() as session:
+            existing = ingestion.stage_import(session, "psl", source, "task05.jsonl")
+            batch_id = UUID(existing["batch_id"])
+            for event in session.scalars(select(CanonicalEvent)):
+                event.payload = {**event.payload, "evidence_refs": []}
+        command.upgrade(config, "head")
+        command.check(config)
+        with sessions.begin() as session:
+            restored = evidence.verify_evidence(session, batch_id)
+            assert restored["status"] == "passed"
+            assert restored["source_coverage"] == 1.0 and restored["verified"] == 3
+            repeat = ingestion.stage_import(session, "psl", source, "repeat.jsonl")
+        assert repeat["accepted"] == 0 and repeat["duplicate"] == 3
+        empty = _cli(postgres_url, "verify-evidence", repeat["batch_id"])
+        assert empty.returncode == 2, empty.stderr
+        empty_report = json.loads(empty.stdout)
+        assert empty_report["status"] == "empty" and empty_report["source_coverage"] is None
     finally:
         engine.dispose()

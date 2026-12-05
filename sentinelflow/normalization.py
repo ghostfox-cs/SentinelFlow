@@ -129,6 +129,7 @@ def normalize_event(
             "source_instance_id": identity.instance_id,
         }
 
+    raw_id = f"{batch_id}:{line_number}"
     event = {
         "schema_version": "1.0.0",
         "event_id": str(event_id),
@@ -151,14 +152,14 @@ def normalize_event(
             "warnings": [],
         },
         "raw_event": {
-            "raw_event_id": f"{batch_id}:{line_number}",
+            "raw_event_id": raw_id,
             "storage_ref": f"import://{batch_id}/{line_number}",
             "payload_sha256": sha256(raw).hexdigest(),
             "media_type": "application/json",
             "encoding": "utf-8",
         },
         "entities": [],
-        "evidence_refs": [],
+        "evidence_refs": [raw_id],
     }
     try:
         validate_event("canonical", event)
