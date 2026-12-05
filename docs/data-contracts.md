@@ -120,6 +120,21 @@ For the frozen synthetic case, the scenario's `src-<manager>` registration label
 
 Event evidence includes the canonical event ID, source basename, physical line and SHA-256. The scenario evidence includes the file name and digest, and the snapshot retains its original bytes for verified export. `show-graph` reads the saved assessment. Exporting original evidence rechecks the stored bytes against their digest.
 
+## Read-only investigation API
+
+An API case represents a saved graph snapshot. Its UUID selects the exact snapshot. The optional `case_id` is the logical identifier from the scenario file. Case and timeline pages return `items` and `next_offset`. The default limit is 50 and the maximum is 100.
+
+| GET path | Response |
+|---|---|
+| `/api/v1/cases` | Case snapshots in reverse creation order |
+| `/api/v1/cases/{snapshot_id}` | Case metadata, batch IDs, links and evidence gaps |
+| `/api/v1/cases/{snapshot_id}/timeline` | Canonical events from the selected batches, ordered by UTC occurrence and event ID. Items include entity IDs, evidence links and verification status at graph build time. |
+| `/api/v1/cases/{snapshot_id}/graph` | Saved nodes, edges, gaps and evidence links |
+| `/api/v1/cases/{snapshot_id}/evidence/{evidence_ref}` | Source provenance, expected SHA-256 and current integrity status |
+| `/api/v1/cases/{snapshot_id}/evidence/{evidence_ref}/raw` | A binary attachment with the original verified bytes |
+
+Graph edge evidence links resolve within that case. Timeline events without an edge retain scoped evidence links to their original source row. A graph reference is verified against the SHA-256 recorded in the snapshot. Case and evidence routes use `404` for missing resources, validation uses `422` for malformed identifiers or invalid pagination, and downloads use `409` for unavailable or unverified bytes. Empty pages return `200` with `items: []`.
+
 ## Benchmark Dataset v0.1
 
 The [benchmark directory](../fixtures/benchmark/v0.1/) contains twelve synthetic cases. One is a complete positive, one has partial evidence, and ten exercise negative conditions. `cases.json` specifies source rows, batch order and fixed input variations from the Task 02 raw files. A fixed seed of 7607 determines new synthetic event IDs. `sha256.json` pins the input and annotation files and the byte-exact JSONL batches materialized for each case. `expected.json` records independent labels for canonical events, scoped entities, relations, evidence, rejection codes and review conditions.
