@@ -134,6 +134,17 @@ docker compose exec -T app python -m sentinelflow.cli export-graph-scenario %SNA
 
 在 `edges[].evidence_refs` 中找到证据编号，再用图谱的 `evidence` 清单查找来源。事件证据列出原文件、行号和 `event_id`，可用前文的 `export-evidence` 导出。场景证据使用 `export-graph-scenario`。仅分析单源或缺少场景文件时，可传入已有批次并省略 `--scenario`，通过 `gaps` 查看证据缺口。
 
+## 运行 Benchmark v0.1
+
+启动 Compose 后，用 Windows CMD 检查固定样本的 SHA-256，再运行 12 案评分。第二条命令将报告写到当前目录。
+
+```cmd
+docker compose exec -T app python -m sentinelflow.benchmark --check-fixtures
+docker compose exec -T app python -m sentinelflow.benchmark > benchmark-report.json
+```
+
+评分器在 PostgreSQL 中为每案创建临时 schema，独立迁移、导入和评分，结束后清理临时 schema。分数包含实体和关系的 TP、FP、FN、Precision、Recall、确认边证据覆盖率及去重结果。退出码 `0` 表示通过，`1` 表示评分或断言失败，`2` 表示样本或数据库错误。见 [数据集和评分规则](docs/data-contracts.md#benchmark-dataset-v01)。
+
 ## Python 开发模式
 
 准备 Python 3.12 和可连接的 PostgreSQL。将示例连接地址换成你的开发库地址。

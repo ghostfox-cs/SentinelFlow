@@ -1,0 +1,130 @@
+{
+  "version": "0.1",
+  "scopes": {
+    "psl": {"source_type": "phishing_simulation_lab", "source_id": "src-psl-task02", "source_instance_id": "psl-task02"},
+    "mail": {"source_type": "phishing_simulation_lab", "source_id": "src-psl-task02", "source_instance_id": "psl-task02", "campaign_id": "campaign-task02-001"},
+    "wazuh": {"source_type": "wazuh", "source_id": "wazuh-task02", "source_instance_id": "wazuh-task02"},
+    "unrelated": {"source_type": "wazuh", "source_id": "unrelated-manager", "source_instance_id": "unrelated-manager"},
+    "case": {"case_id": "awareness-001"},
+    "host": {"source_type": "wazuh", "source_id": "wazuh-task02", "source_instance_id": "wazuh-task02", "agent_id": "001"},
+    "peer": {"source_type": "wazuh", "source_id": "wazuh-task02", "source_instance_id": "wazuh-task02", "agent_id": "002"},
+    "unrelated_host": {"source_type": "wazuh", "source_id": "unrelated-manager", "source_instance_id": "unrelated-manager", "agent_id": "001"}
+  },
+  "node_keys": {
+    "recipient": ["user", "participant-001", "psl"],
+    "message": ["email", "msg-task02-001", "mail"],
+    "url": ["url", "https://awareness.example.invalid/training", "case"],
+    "host": ["host", "001", "wazuh"],
+    "process": ["process", "92000000-3000-4000-8000-000000000001", "host"],
+    "local_ip": ["ip", "192.0.2.15", "host"],
+    "remote_ip": ["ip", "198.51.100.25", "host"],
+    "unrelated_host": ["host", "001", "unrelated"],
+    "unrelated_process": ["process", "92000000-3000-4000-8000-000000000001", "unrelated_host"],
+    "unrelated_local_ip": ["ip", "192.0.2.15", "unrelated_host"],
+    "unrelated_remote_ip": ["ip", "198.51.100.25", "unrelated_host"],
+    "peer_host": ["host", "002", "wazuh"],
+    "peer_process": ["process", "92000000-3000-4000-8000-000000000001", "peer"],
+    "peer_local_ip": ["ip", "192.0.2.15", "peer"],
+    "peer_remote_ip": ["ip", "198.51.100.25", "peer"]
+  },
+  "edge_keys": {
+    "submitted": ["message", "submitted_to", "recipient", "direct_observation", ["submit"], {}],
+    "reported": ["recipient", "reported", "message", "direct_observation", ["report"], {}],
+    "references": ["message", "references", "url", "direct_observation", ["scenario"], {}],
+    "access": ["message", "link_access_observed", "url", "derived", ["access", "scenario"], {}],
+    "scanner_access": ["message", "link_access_observed", "url", "derived", ["scanner", "scenario"], {}],
+    "assignment": ["recipient", "assigned_to", "host", "direct_observation", ["scenario"], {}],
+    "started": ["host", "started_process", "process", "direct_observation", ["process"], {}],
+    "connected": ["process", "network_connection_observed", "remote_ip", "direct_observation", ["connection"], {"protocol": "tcp", "destination_port": 443}],
+    "unrelated_started": ["unrelated_host", "started_process", "unrelated_process", "direct_observation", ["unrelated_process"], {}],
+    "unrelated_connected": ["unrelated_process", "network_connection_observed", "unrelated_remote_ip", "direct_observation", ["unrelated_connection"], {"protocol": "tcp", "destination_port": 443}],
+    "peer_connected": ["peer_process", "network_connection_observed", "peer_remote_ip", "direct_observation", ["peer_connection"], {"protocol": "tcp", "destination_port": 443}]
+  },
+  "event_keys": {
+    "submit": ["email.submitted", "2026-12-05T10:00:00Z"],
+    "access": ["email.link_accessed", "2026-12-05T10:00:12Z"],
+    "scanner": ["email.link_accessed", "2026-12-05T10:00:12Z"],
+    "process": ["process.created", "2026-12-05T10:00:14.125Z"],
+    "connection": ["network.connection", "2026-12-05T10:00:15.625Z"],
+    "unrelated_process": ["process.created", "2026-12-05T10:00:14.125Z"],
+    "unrelated_connection": ["network.connection", "2026-12-05T10:00:15.625Z"],
+    "peer_connection": ["network.connection", "2026-12-05T10:00:16.625Z"],
+    "report": ["email.reported", "2026-12-05T10:00:30Z"]
+  },
+  "forbidden_relations": ["clicked", "caused_execution", "resolved_to"],
+  "cases": {
+    "complete": {
+      "nodes": {"recipient": ["submit", "access", "report"], "message": ["submit", "access", "report"], "url": ["scenario"], "host": ["process", "connection"], "process": ["process", "connection"], "local_ip": ["connection"], "remote_ip": ["connection"]},
+      "edges": ["submitted", "reported", "references", "access", "assignment", "started", "connected"],
+      "timeline": ["submit", "access", "process", "connection", "report"]
+    },
+    "partial": {
+      "nodes": {"recipient": ["submit", "access", "report"], "message": ["submit", "access", "report"], "url": ["scenario"], "host": ["connection"], "process": ["connection"], "local_ip": ["connection"], "remote_ip": ["connection"]},
+      "edges": ["submitted", "reported", "references", "access", "assignment", "connected"],
+      "timeline": ["submit", "access", "connection", "report"],
+      "gaps": ["process_creation_unobserved"]
+    },
+    "no-access": {
+      "nodes": {"recipient": ["submit", "report"], "message": ["submit", "report"], "host": ["process", "connection"], "process": ["process", "connection"], "local_ip": ["connection"], "remote_ip": ["connection"]},
+      "edges": ["submitted", "reported", "started", "connected"],
+      "timeline": ["submit", "process", "connection", "report"],
+      "gaps": ["scenario_link_unmatched", "scenario_link_access_unobserved", "scenario_assignment_unresolved"]
+    },
+    "scanner-access": {
+      "nodes": {"recipient": ["submit", "scanner", "report"], "message": ["submit", "scanner", "report"], "url": ["scenario"], "host": ["process", "connection"], "process": ["process", "connection"], "local_ip": ["connection"], "remote_ip": ["connection"]},
+      "edges": ["submitted", "reported", "references", "scanner_access", "assignment", "started", "connected"],
+      "timeline": ["submit", "scanner", "process", "connection", "report"],
+      "attributes": {"scanner": {"access_classification": "unknown", "classification_method": "not_assessed"}}
+    },
+    "nearby-unrelated": {
+      "nodes": {"recipient": ["submit", "access", "report"], "message": ["submit", "access", "report"], "url": ["scenario"], "unrelated_host": ["unrelated_process", "unrelated_connection"], "unrelated_process": ["unrelated_process", "unrelated_connection"], "unrelated_local_ip": ["unrelated_connection"], "unrelated_remote_ip": ["unrelated_connection"]},
+      "edges": ["submitted", "reported", "references", "access", "unrelated_started", "unrelated_connected"],
+      "timeline": ["submit", "access", "unrelated_process", "unrelated_connection", "report"],
+      "gaps": ["scenario_assignment_unresolved"],
+      "review": ["nearby_cross_source_events"]
+    },
+    "shared-ip": {
+      "nodes": {"recipient": ["submit", "access", "report"], "message": ["submit", "access", "report"], "url": ["scenario"], "host": ["process", "connection"], "process": ["process", "connection"], "local_ip": ["connection"], "remote_ip": ["connection"], "peer_host": ["peer_connection"], "peer_process": ["peer_connection"], "peer_local_ip": ["peer_connection"], "peer_remote_ip": ["peer_connection"]},
+      "edges": ["submitted", "reported", "references", "access", "assignment", "started", "connected", "peer_connected"],
+      "timeline": ["submit", "access", "process", "connection", "peer_connection", "report"],
+      "gaps": ["process_creation_unobserved"],
+      "review": ["shared_ip"]
+    },
+    "no-sysmon": {
+      "nodes": {"recipient": ["submit", "access", "report"], "message": ["submit", "access", "report"], "url": ["scenario"]},
+      "edges": ["submitted", "reported", "references", "access"],
+      "timeline": ["submit", "access", "report"],
+      "gaps": ["source_evidence_unavailable", "scenario_assignment_unresolved"]
+    },
+    "duplicate-import": {
+      "nodes": {"recipient": ["submit", "access", "report"], "message": ["submit", "access", "report"], "url": ["scenario"], "host": ["process", "connection"], "process": ["process", "connection"], "local_ip": ["connection"], "remote_ip": ["connection"]},
+      "edges": ["submitted", "reported", "references", "access", "assignment", "started", "connected"],
+      "timeline": ["submit", "access", "process", "connection", "report"],
+      "outcomes": {"3:1": "duplicate", "3:2": "duplicate", "3:3": "duplicate", "4:1": "duplicate", "4:2": "duplicate"}
+    },
+    "identity-conflict": {
+      "nodes": {"recipient": ["submit", "access", "report"], "message": ["submit", "access", "report"], "url": ["scenario"], "host": ["process", "connection"], "process": ["process", "connection"], "local_ip": ["connection"], "remote_ip": ["connection"]},
+      "edges": ["submitted", "reported", "references", "access", "assignment", "started", "connected"],
+      "timeline": ["submit", "access", "process", "connection", "report"],
+      "outcomes": {"3:1": "conflict:source_identity_conflict"}
+    },
+    "bad-time": {
+      "nodes": {"recipient": ["submit", "access", "report"], "message": ["submit", "access", "report"], "url": ["scenario"], "host": ["process", "connection"], "process": ["process", "connection"], "local_ip": ["connection"], "remote_ip": ["connection"]},
+      "edges": ["submitted", "reported", "references", "access", "assignment", "started", "connected"],
+      "timeline": ["submit", "access", "process", "connection", "report"],
+      "outcomes": {"1:4": "rejected:invalid_psl_event", "2:3": "rejected:invalid_wazuh_field"}
+    },
+    "late-arrival": {
+      "nodes": {"recipient": ["submit", "access", "report"], "message": ["submit", "access", "report"], "url": ["scenario"], "host": ["process", "connection"], "process": ["process", "connection"], "local_ip": ["connection"], "remote_ip": ["connection"]},
+      "edges": ["submitted", "reported", "references", "access", "assignment", "started", "connected"],
+      "timeline": ["submit", "access", "process", "connection", "report"]
+    },
+    "altered-source": {
+      "nodes": {"recipient": ["submit", "access", "report"], "message": ["submit", "access", "report"], "url": ["scenario"], "host": ["connection"], "process": ["connection"], "local_ip": ["connection"], "remote_ip": ["connection"]},
+      "edges": ["submitted", "reported", "references", "access", "assignment", "connected"],
+      "timeline": ["submit", "access", "process", "connection", "report"],
+      "gaps": ["unverified_source_evidence", "process_creation_unobserved"],
+      "failed_integrity": ["process"]
+    }
+  }
+}

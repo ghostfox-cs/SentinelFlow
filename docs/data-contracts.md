@@ -120,6 +120,16 @@ For the frozen synthetic case, the scenario's `src-<manager>` registration label
 
 Event evidence includes the canonical event ID, source basename, physical line and SHA-256. The scenario evidence includes the file name and digest, and the snapshot retains its original bytes for verified export. `show-graph` reads the saved assessment. Exporting original evidence rechecks the stored bytes against their digest.
 
+## Benchmark Dataset v0.1
+
+The [benchmark directory](../fixtures/benchmark/v0.1/) contains twelve synthetic cases. One is a complete positive, one has partial evidence, and ten exercise negative conditions. `cases.json` specifies source rows, batch order and fixed input variations from the Task 02 raw files. A fixed seed of 7607 determines new synthetic event IDs. `sha256.json` pins the input and annotation files and the byte-exact JSONL batches materialized for each case. `expected.json` records independent labels for canonical events, scoped entities, relations, evidence, rejection codes and review conditions.
+
+Run `python -m sentinelflow.benchmark` with a PostgreSQL connection whose role can create schemas. Each case is migrated and replayed in a new schema. The revision's normal connectors, source verification and graph builder produce the observations. For the integrity case, the runner adjusts a captured byte row in that case's temporary schema to test mismatch handling.
+
+Entity keys combine entity type, native ID and the full identity scope. Relationships are matched by directed endpoint keys and relationship type. The runner separately checks edge basis, rule metadata, attributes and source references. It counts TP, FP and FN using observation multiplicity. Precision and recall use TP divided by TP + FP and TP + FN respectively. Aggregate scores sum counts before computing ratios. An empty denominator is reported as `null`. Empty predictions fail the G3 check.
+
+G3 requires entity and relationship Precision of at least 95%, complete reference-case relationship recall, and 100% verified evidence coverage of confirmed edges. The report also checks per-case labels and diagnostics, duplicate identities and source integrity. The altered-source case expects one verification failure while retaining the source link and excluding the affected relationship.
+
 ## Versioning
 
 | Change | Version |

@@ -1,0 +1,65 @@
+{
+  "version": "0.1",
+  "seed": 7607,
+  "files": {
+    "fixtures/benchmark/v0.1/cases.json": "ceab33fd65ec60f296cf62998a621fdb749cc41579f3726f03dd579562ed051f",
+    "fixtures/benchmark/v0.1/expected.json": "3bfc407eae098e5264f014cb847619c7fe16eefed14a73f01cd56d570f962d47",
+    "fixtures/contracts/cases/awareness-001/scenario.json": "e2fe53d923b94012d94f84536a16ae730d741a66f2b81929eafc67b14ba8e600",
+    "fixtures/contracts/cases/awareness-001/psl.jsonl": "0c2a9e2beb3b8f5a475fa753d1e7aa716ab7623e68edd62408395f4b74b1396a",
+    "fixtures/contracts/cases/awareness-001/wazuh.jsonl": "9c0310f4a67e03d318b3ea585b8c9c90b2442a0a9d0e1a98f74a3d200e344587"
+  },
+  "case_batches": {
+    "complete": [
+      "0c2a9e2beb3b8f5a475fa753d1e7aa716ab7623e68edd62408395f4b74b1396a",
+      "9c0310f4a67e03d318b3ea585b8c9c90b2442a0a9d0e1a98f74a3d200e344587"
+    ],
+    "partial": [
+      "0c2a9e2beb3b8f5a475fa753d1e7aa716ab7623e68edd62408395f4b74b1396a",
+      "a3e9e8c2c1059559f6d910ccb1659a4f5b220ba0d23fea641415825ea90081c8"
+    ],
+    "no-access": [
+      "580c6f22dab9c4c1559d125df7d0f3f20581fbe4fa27d1500828d2950334fc93",
+      "9c0310f4a67e03d318b3ea585b8c9c90b2442a0a9d0e1a98f74a3d200e344587"
+    ],
+    "scanner-access": [
+      "a275f7757f45ad0bfb2d95d80b94153d9c19126e8b9a97bcef32803722e3c0fc",
+      "9c0310f4a67e03d318b3ea585b8c9c90b2442a0a9d0e1a98f74a3d200e344587"
+    ],
+    "nearby-unrelated": [
+      "0c2a9e2beb3b8f5a475fa753d1e7aa716ab7623e68edd62408395f4b74b1396a",
+      "27234432e9aac437296adc867c3c045d7a67d512e05122926d2d1dc04eeeebc8"
+    ],
+    "shared-ip": [
+      "0c2a9e2beb3b8f5a475fa753d1e7aa716ab7623e68edd62408395f4b74b1396a",
+      "9baf747dc2207dacf1e8ed9cae5fa6cf19d45cabf29f9ef4ea7140ccd7626f46"
+    ],
+    "no-sysmon": [
+      "0c2a9e2beb3b8f5a475fa753d1e7aa716ab7623e68edd62408395f4b74b1396a"
+    ],
+    "duplicate-import": [
+      "0c2a9e2beb3b8f5a475fa753d1e7aa716ab7623e68edd62408395f4b74b1396a",
+      "9c0310f4a67e03d318b3ea585b8c9c90b2442a0a9d0e1a98f74a3d200e344587",
+      "0c2a9e2beb3b8f5a475fa753d1e7aa716ab7623e68edd62408395f4b74b1396a",
+      "9c0310f4a67e03d318b3ea585b8c9c90b2442a0a9d0e1a98f74a3d200e344587"
+    ],
+    "identity-conflict": [
+      "0c2a9e2beb3b8f5a475fa753d1e7aa716ab7623e68edd62408395f4b74b1396a",
+      "9c0310f4a67e03d318b3ea585b8c9c90b2442a0a9d0e1a98f74a3d200e344587",
+      "428e4b23478efbcefb2b50c33360c4ede3900f96e7f14468a4ebde27bb9f74db"
+    ],
+    "bad-time": [
+      "3768893a074f9e53d4aeb07ce680cb10f68ea9c921e03c2ac8572d999a129183",
+      "e9deb84ffbc54bf7fd236ff7314b5350fac5504a355bbf5524657b96491528c0"
+    ],
+    "late-arrival": [
+      "39ca53a75afb6959ecc18959c15956496304521677272e90d5eee78e858ce435",
+      "a3e9e8c2c1059559f6d910ccb1659a4f5b220ba0d23fea641415825ea90081c8",
+      "e877849b6c43ab7dbd5749a4215f37918870be1d76f1537ca6a33af8d6310d7d",
+      "506993a97731b0c118f0a06c2ec170eee2a0a11143a6df8d2029b448854be68e"
+    ],
+    "altered-source": [
+      "0c2a9e2beb3b8f5a475fa753d1e7aa716ab7623e68edd62408395f4b74b1396a",
+      "9c0310f4a67e03d318b3ea585b8c9c90b2442a0a9d0e1a98f74a3d200e344587"
+    ]
+  }
+}
