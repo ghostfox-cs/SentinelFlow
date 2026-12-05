@@ -11,7 +11,8 @@ SentinelFlow Phase 1 builds the cross-layer evidence foundation. The first case 
 | Canonical normalization | Task 05 implemented | Normalize source observations to Canonical Event v1.0.0, retain native identity and UTC occurrence time, and record duplicates and identity conflicts. |
 | Raw evidence verification | Task 06 implemented | Resolve each canonical event to captured bytes, verify recorded digests against storage or a supplied file, and retain verification reports. |
 | Entity resolution | Task 07 implemented | Resolve scoped email, account, URL, host, process and network observations from selected batches. Surface ambiguous identity signals for review. |
-| Evidence graph and API | Planned | Build evidence-backed relationships and expose incident-scoped events, entities, evidence, timelines, graph relationships and source health. |
+| Evidence graph | Task 08 implemented | Build and persist case graph snapshots, supported edges, evidence links and coverage gaps. |
+| Evidence Explorer API | Planned | Expose incident-scoped events, entities, evidence, timelines, graph relationships and source health. |
 
 An import commits its canonical events and per-line outcomes together. The event envelope refers to the originating row, which retains the input filename, physical line, native identifiers and captured source bytes. Exact-byte verification and provenance requirements are defined in the [data contracts](data-contracts.md). Source health should surface missing or delayed telemetry as a coverage gap.
 

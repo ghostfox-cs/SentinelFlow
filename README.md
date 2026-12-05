@@ -116,6 +116,24 @@ docker compose exec -T app python -m sentinelflow.cli resolve-entities %WAZUH_BA
 
 `resolve-entities` 接受一个或多个批次。解析自己的日志时可省略 `--scenario`。参考案例用该文件提供可追溯的 URL 观察，命令只读取文件内容。报告包括实体、逐事件引用、网络端点和待复核项。报告将共享 IP、同名账户和跨来源时间接近列为复核项，实体仍按各自的作用域标识。
 
+## 通过 CLI 生成证据图谱
+
+沿用实体解析示例中的 `WAZUH_BATCH` 和 `PSL_BATCH`。命令将图谱快照保存到 PostgreSQL，并把节点、关系、证据和缺口输出到当前目录的 `graph.json`。
+
+```cmd
+docker compose exec -T app python -m sentinelflow.cli build-graph %WAZUH_BATCH% %PSL_BATCH% --scenario fixtures/contracts/cases/awareness-001/scenario.json > graph.json
+```
+
+将图谱输出中的 `snapshot_id` 填入下方命令，即可读取已保存的图谱和场景原文件。
+
+```cmd
+set "SNAPSHOT_ID=00000000-0000-0000-0000-000000000000"
+docker compose exec -T app python -m sentinelflow.cli show-graph %SNAPSHOT_ID%
+docker compose exec -T app python -m sentinelflow.cli export-graph-scenario %SNAPSHOT_ID% > graph-scenario.json
+```
+
+在 `edges[].evidence_refs` 中找到证据编号，再用图谱的 `evidence` 清单查找来源。事件证据列出原文件、行号和 `event_id`，可用前文的 `export-evidence` 导出。场景证据使用 `export-graph-scenario`。仅分析单源或缺少场景文件时，可传入已有批次并省略 `--scenario`，通过 `gaps` 查看证据缺口。
+
 ## Python 开发模式
 
 准备 Python 3.12 和可连接的 PostgreSQL。将示例连接地址换成你的开发库地址。

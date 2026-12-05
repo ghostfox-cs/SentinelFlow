@@ -102,6 +102,24 @@ With `--scenario`, a URL is recognized when the scenario message ID and opaque l
 
 The resolver keeps host and account identities scoped even when they share an address or name. A Windows record with a name and no usable SID produces an unresolved account observation for that event. Matching IPs, matching short account names, and adjacent observations from different source scopes within 60 seconds produce review entries. These entries list the review reason and the relevant observations.
 
+## Evidence graph snapshots
+
+`build-graph` resolves entities from the selected batches and saves a graph snapshot with nodes, edges and edge evidence in PostgreSQL. An identical graph result reuses its snapshot ID. Each edge has scoped endpoints, a relationship type, verification status, a basis and evidence references. The snapshot creation time records when those edges were assessed.
+
+| Supported relationship | Rule and required evidence |
+|---|---|
+| `submitted_to` | PSL submission linking the message and recipient in the original event |
+| `reported` | PSL report linking the original recipient and message |
+| `started_process` | Sysmon process creation with the observing host and process identity |
+| `network_connection_observed` | Sysmon network event with a scoped process and destination address. Protocol and destination port distinguish otherwise identical edges. |
+| `references` | Scenario message and URL backed by a unique scoped message-link match |
+| `link_access_observed` | Derived from the original PSL access record and matching scenario message and opaque link reference. The edge records the rule version and both evidence IDs. |
+| `assigned_to` | Explicit scenario assignment with a uniquely scoped recipient from the matched message and a unique Wazuh host |
+
+For the frozen synthetic case, the scenario's `src-<manager>` registration label can match the Wazuh manager identity when the source ID and instance agree. Competing exact and alias matches produce an assignment gap. The graph records unresolved scenario links, missing source coverage, unverified original rows and absent process or connection observations as gaps. Shared addresses, names and time proximity are review observations.
+
+Event evidence includes the canonical event ID, source basename, physical line and SHA-256. The scenario evidence includes the file name and digest, and the snapshot retains its original bytes for verified export. `show-graph` reads the saved assessment. Exporting original evidence rechecks the stored bytes against their digest.
+
 ## Versioning
 
 | Change | Version |

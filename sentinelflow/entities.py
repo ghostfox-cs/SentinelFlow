@@ -32,6 +32,9 @@ class Scenario:
     tracking_token_id: str
     url: str
     digest: str
+    raw: bytes
+    assignment: dict | None
+    origin: str | None
 
     @property
     def evidence_ref(self) -> str:
@@ -67,7 +70,11 @@ def read_scenario(path: Path) -> Scenario:
         _ = parsed.port
     except (KeyError, TypeError, ValueError, RecursionError) as error:
         raise ScenarioError("Scenario requires a case ID, a message ID, a link reference and a valid HTTP(S) URL") from error
-    return Scenario(case_id, path.name, message_id, link_id, url, sha256(raw).hexdigest())
+    assignment = payload.get("assignment")
+    return Scenario(
+        case_id, path.name, message_id, link_id, url, sha256(raw).hexdigest(), raw,
+        assignment if isinstance(assignment, dict) else None, payload.get("origin"),
+    )
 
 
 def _stable_id(kind: str, value: object) -> str:
@@ -229,6 +236,12 @@ def resolve_entities(
                 "batch_id": str(batch.id),
                 "line": canonical.origin_line_number,
                 "evidence_refs": evidence_refs,
+                "source_evidence": {
+                    "evidence_ref": payload["raw_event"]["raw_event_id"],
+                    "sha256": payload["raw_event"]["payload_sha256"].lower(),
+                    "input_name": batch.input_name,
+                    "connector": batch.connector,
+                },
                 "entities": [],
             }
             events.append(event)

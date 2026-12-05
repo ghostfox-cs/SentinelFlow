@@ -13,6 +13,7 @@ from sentinelflow.entities import ScenarioError, read_scenario, resolve_entities
 from sentinelflow.evidence import (
     EvidenceIntegrityError, evidence_manifest, evidence_report, export_evidence, verify_evidence,
 )
+from sentinelflow.graph import build_graph, export_graph_scenario, graph_snapshot
 from sentinelflow.ingestion import CONNECTORS, export_canonical, import_report, stage_import
 from sentinelflow.serialization import json_line
 
@@ -49,6 +50,16 @@ def main() -> int:
     resolve = commands.add_parser("resolve-entities", help="Resolve and review entities in saved batches")
     resolve.add_argument("batch_ids", type=UUID, nargs="+", metavar="batch_id")
     resolve.add_argument("--scenario", type=Path, help="Supply case message-link evidence")
+    graph = commands.add_parser("build-graph", help="Build and save an evidence graph from imported batches")
+    graph.add_argument("batch_ids", type=UUID, nargs="+", metavar="batch_id")
+    graph.add_argument("--scenario", type=Path, help="Supply scenario link and assignment evidence")
+    for name, help_text, query, error in (
+        ("show-graph", "Read a saved graph", graph_snapshot, "Graph snapshot not found"),
+        ("export-graph-scenario", "Export the original graph scenario", export_graph_scenario, "Graph scenario not found"),
+    ):
+        lookup = commands.add_parser(name, help=help_text)
+        lookup.add_argument("id", type=UUID, metavar="snapshot_id")
+        lookup.set_defaults(lookup=query, not_found=error)
     args = parser.parse_args()
 
     try:
@@ -57,9 +68,10 @@ def main() -> int:
             with make_session_factory(engine).begin() as session:
                 if args.lookup is not None:
                     result = args.lookup(session, args.id)
-                elif args.command == "resolve-entities":
+                elif args.command in {"resolve-entities", "build-graph"}:
                     scenario = read_scenario(args.scenario) if args.scenario is not None else None
-                    result = resolve_entities(session, args.batch_ids, scenario)
+                    run = build_graph if args.command == "build-graph" else resolve_entities
+                    result = run(session, args.batch_ids, scenario)
                 elif args.command == "verify-evidence":
                     if args.file is None:
                         result = verify_evidence(session, args.batch_id)
@@ -86,7 +98,7 @@ def main() -> int:
         for event in result:
             print(json_line(event).decode("ascii"), end="")
         return 0
-    if args.command == "export-evidence":
+    if args.command in {"export-evidence", "export-graph-scenario"}:
         sys.stdout.buffer.write(result)
         return 0
 

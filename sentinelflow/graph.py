@@ -1,0 +1,241 @@
+"""Build and store evidence-backed graph snapshots for selected import batches."""
+
+from collections import defaultdict
+from datetime import UTC, datetime
+from hashlib import sha256
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+from sqlalchemy import insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from sentinelflow.entities import Scenario, resolve_entities
+from sentinelflow.evidence import EvidenceIntegrityError
+from sentinelflow.models import GraphEdge, GraphEdgeEvidence, GraphNode, GraphSnapshot
+from sentinelflow.serialization import json_line, timestamp
+
+GRAPH_VERSION = "1.0.0"
+DIRECT_RULES = {
+    "email.submitted": ("message", "submitted_to", "recipient"),
+    "email.reported": ("recipient", "reported", "message"),
+    "process.created": ("observer", "started_process", "process"),
+}
+
+
+def _content_id(kind: str, value: dict) -> UUID:
+    return uuid5(NAMESPACE_URL, f"sentinelflow:{kind}:{GRAPH_VERSION}:{sha256(json_line(value)).hexdigest()}")
+
+
+def _add_edge(edges, source, relation, target, refs, *, attributes=None, derivation=None):
+    fact = {
+        "from": source, "type": relation, "to": target, "attributes": attributes or {},
+        "basis": "derived" if derivation else "direct_observation",
+    }
+    edge_id = str(_content_id("graph-edge", fact))
+    edge = edges.setdefault(edge_id, {
+        "edge_id": edge_id,
+        **fact,
+        "verification_status": "supported",
+        "derivation": derivation,
+        "evidence_refs": set(),
+    })
+    edge["evidence_refs"].update(refs)
+
+
+def _assignment_edge(scenario: Scenario, report: dict, edges: dict, gaps: list[dict]) -> None:
+    assignment = scenario.assignment or {}
+    recipient, source_id, agent = (assignment.get(key) for key in ("recipient_id", "wazuh_source_id", "agent_id"))
+    if not all(isinstance(value, str) and value.strip() for value in (recipient, source_id, agent)):
+        gaps.append({"reason": "scenario_assignment_missing_or_invalid"})
+        return
+
+    linked_recipients = {
+        ref["entity_id"]
+        for event in report["events"]
+        if any(ref["role"] == "referenced_url" for ref in event["entities"])
+        for ref in event["entities"] if ref["role"] == "recipient"
+    }
+    users = []
+    hosts = []
+    for entity in report["entities"]:
+        scope = entity["scope"]
+        if (
+            entity["entity_type"] == "user" and entity["native_id"] == recipient
+            and entity["entity_id"] in linked_recipients
+        ):
+            users.append(entity["entity_id"])
+        if entity["entity_type"] == "host" and entity["native_id"] == agent and scope.get("source_type") == "wazuh":
+            manager = scope.get("source_id")
+            # The frozen synthetic fixture names its registration src-<manager>.
+            alias = scenario.origin == "synthetic" and manager == scope.get("source_instance_id") and source_id == f"src-{manager}"
+            if source_id == manager or alias:
+                hosts.append(entity["entity_id"])
+
+    if len(users) == len(hosts) == 1:
+        _add_edge(edges, users[0], "assigned_to", hosts[0], (scenario.evidence_ref,))
+    else:
+        gaps.append({"reason": "scenario_assignment_unresolved", "recipient_candidates": users, "host_candidates": hosts})
+
+
+def _event_edges(event: dict, destination: dict | None, scenario: Scenario | None, edges: dict, gaps: list[dict]) -> None:
+    roles = {entity["role"]: entity["entity_id"] for entity in event["entities"]}
+    event_type = event["event_type"]
+    ref = event["source_evidence"]["evidence_ref"]
+    if event_type in DIRECT_RULES:
+        source, relation, target = DIRECT_RULES[event_type]
+        if source in roles and target in roles:
+            _add_edge(edges, roles[source], relation, roles[target], (ref,))
+        else:
+            gaps.append({"reason": "missing_entity_roles", "event_id": event["event_id"], "relation": relation})
+    if event_type == "network.connection":
+        if destination is not None and "process" in roles:
+            _add_edge(
+                edges, roles["process"], "network_connection_observed", destination["address_id"], (ref,),
+                attributes={"protocol": destination["protocol"], "destination_port": destination["port"]},
+            )
+        else:
+            gaps.append({"reason": "missing_network_endpoint", "event_id": event["event_id"]})
+    if scenario and "referenced_url" in roles and "message" in roles:
+        message, url = roles["message"], roles["referenced_url"]
+        _add_edge(edges, message, "references", url, (scenario.evidence_ref,))
+        if event_type == "email.link_accessed":
+            _add_edge(
+                edges, message, "link_access_observed", url, (ref, scenario.evidence_ref),
+                derivation={
+                    "method": "match_scoped_message_and_opaque_link_reference",
+                    "version": "1.0.0",
+                },
+            )
+
+
+def _build(report: dict, scenario: Scenario | None) -> dict:
+    edges = {}
+    gaps = [
+        item for item in report["review"]
+        if item["reason"] in {"unverified_source_evidence", "scenario_link_unmatched", "scenario_link_ambiguous"}
+    ]
+    destinations = {
+        item["event_id"]: item for item in report["network_endpoints"] if item["role"] == "destination"
+    }
+    evidence = {}
+    connectors = set()
+    for event in report["events"]:
+        source = event["source_evidence"]
+        connectors.add(source["connector"])
+        evidence[source["evidence_ref"]] = {
+            "kind": "event", "event_id": event["event_id"],
+            "batch_id": event["batch_id"], "line": event["line"], **source,
+        }
+        _event_edges(event, destinations.get(event["event_id"]), scenario, edges, gaps)
+
+    for connector in ("psl", "wazuh"):
+        if connector not in connectors:
+            gaps.append({"reason": "source_evidence_unavailable", "connector": connector})
+
+    started = {edge["to"] for edge in edges.values() if edge["type"] == "started_process"}
+    connected = {edge["from"] for edge in edges.values() if edge["type"] == "network_connection_observed"}
+    for process in sorted(connected - started):
+        gaps.append({"reason": "process_creation_unobserved", "entity_id": process})
+    for process in sorted(started - connected):
+        gaps.append({"reason": "network_connection_unobserved", "entity_id": process})
+
+    if scenario is None:
+        gaps.append({"reason": "scenario_not_supplied"})
+    else:
+        evidence[scenario.evidence_ref] = {"kind": "scenario", **report["scenario"]}
+        _assignment_edge(scenario, report, edges, gaps)
+        if not any(edge["type"] == "link_access_observed" for edge in edges.values()):
+            gaps.append({"reason": "scenario_link_access_unobserved"})
+
+    used = set()
+    for edge in edges.values():
+        edge["evidence_refs"] = sorted(edge["evidence_refs"])
+        used.update(edge["evidence_refs"])
+    return {
+        "graph_version": GRAPH_VERSION,
+        "batch_ids": report["batch_ids"],
+        "case_id": scenario.case_id if scenario else None,
+        "scenario": report["scenario"],
+        "gaps": gaps,
+        "review": report["review"],
+        "nodes": report["entities"],
+        "edges": sorted(edges.values(), key=lambda edge: edge["edge_id"]),
+        "evidence": [evidence[ref] for ref in sorted(used)],
+    }
+
+
+def build_graph(session: Session, batch_ids: list[UUID], scenario: Scenario | None = None) -> dict | None:
+    report = resolve_entities(session, batch_ids, scenario)
+    if report is None:
+        return None
+    graph = _build(report, scenario)
+    snapshot_id = _content_id("graph-snapshot", graph)
+    details = {key: value for key, value in graph.items() if key not in {"nodes", "edges", "evidence"}}
+    created = session.scalar(
+        pg_insert(GraphSnapshot).values(
+            id=snapshot_id, created_at=datetime.now(UTC), details=details,
+            scenario_bytes=scenario.raw if scenario else None,
+        ).on_conflict_do_nothing(index_elements=[GraphSnapshot.id]).returning(GraphSnapshot.id)
+    )
+    if created is not None:
+        _save_components(session, snapshot_id, graph)
+    return graph_snapshot(session, snapshot_id)
+
+
+def _save_components(session: Session, snapshot_id: UUID, graph: dict) -> None:
+    nodes = [{"snapshot_id": snapshot_id, "id": node["entity_id"], "details": node} for node in graph["nodes"]]
+    edges = []
+    references = []
+    evidence = {item["evidence_ref"]: item for item in graph["evidence"]}
+    for edge in graph["edges"]:
+        edge_id = UUID(edge["edge_id"])
+        edges.append({
+            "snapshot_id": snapshot_id, "id": edge_id,
+            "from_id": edge["from"], "to_id": edge["to"], "relation_type": edge["type"], "basis": edge["basis"],
+            "details": {key: edge[key] for key in ("attributes", "derivation", "verification_status")},
+        })
+        for ref in edge["evidence_refs"]:
+            item = evidence[ref]
+            references.append({
+                "snapshot_id": snapshot_id, "edge_id": edge_id, "evidence_ref": ref,
+                "event_id": UUID(item["event_id"]) if item["kind"] == "event" else None,
+                "details": item,
+            })
+    for model, rows in ((GraphNode, nodes), (GraphEdge, edges), (GraphEdgeEvidence, references)):
+        if rows:
+            session.execute(insert(model), rows)
+
+
+def graph_snapshot(session: Session, snapshot_id: UUID) -> dict | None:
+    snapshot = session.get(GraphSnapshot, snapshot_id)
+    if snapshot is None:
+        return None
+    nodes = list(session.scalars(
+        select(GraphNode.details).where(GraphNode.snapshot_id == snapshot_id).order_by(GraphNode.id)
+    ))
+    refs = defaultdict(list)
+    evidence = {}
+    for item in session.scalars(select(GraphEdgeEvidence).where(GraphEdgeEvidence.snapshot_id == snapshot_id)):
+        refs[item.edge_id].append(item.evidence_ref)
+        evidence[item.evidence_ref] = item.details
+    edges = [
+        {
+            "edge_id": str(edge.id), "from": edge.from_id, "type": edge.relation_type, "to": edge.to_id,
+            "basis": edge.basis, "evidence_refs": sorted(refs[edge.id]), **edge.details,
+        }
+        for edge in session.scalars(select(GraphEdge).where(GraphEdge.snapshot_id == snapshot_id).order_by(GraphEdge.id))
+    ]
+    return {
+        "snapshot_id": str(snapshot.id), "created_at": timestamp(snapshot.created_at), **snapshot.details,
+        "nodes": nodes, "edges": edges, "evidence": [evidence[ref] for ref in sorted(evidence)],
+    }
+
+
+def export_graph_scenario(session: Session, snapshot_id: UUID) -> bytes | None:
+    snapshot = session.get(GraphSnapshot, snapshot_id)
+    if snapshot is None or snapshot.scenario_bytes is None:
+        return None
+    raw = snapshot.scenario_bytes
+    if sha256(raw).hexdigest() != snapshot.details["scenario"]["sha256"]:
+        raise EvidenceIntegrityError("Stored graph scenario failed verification")
+    return raw
