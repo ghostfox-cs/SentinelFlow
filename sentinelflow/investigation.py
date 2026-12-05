@@ -1,0 +1,233 @@
+"""Read-only investigation views over saved graph snapshots and their sources."""
+
+from collections import defaultdict
+from datetime import datetime
+from hashlib import sha256
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from sqlalchemy import Text, cast, func, select
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import Session
+
+from sentinelflow.evidence import EvidenceIntegrityError, export_evidence
+from sentinelflow.graph import export_graph_scenario, graph_snapshot
+from sentinelflow.models import CanonicalEvent, GraphEdgeEvidence, GraphNode, GraphSnapshot, SourceImportBatch
+from sentinelflow.serialization import timestamp
+from sentinelflow.web import Database
+
+CASES_PATH = "/api/v1/cases"
+RESPONSE_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+UUID_PATTERN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+EvidenceRef = Annotated[str, Path(pattern=rf"^(?:{UUID_PATTERN}:[1-9][0-9]{{0,9}}|scenario:sha256:[0-9a-f]{{64}})$")]
+PageLimit = Annotated[int, Query(ge=1, le=100)]
+PageOffset = Annotated[int, Query(ge=0, le=2**31 - 1)]
+
+
+def _private_response(response: Response) -> None:
+    response.headers.update(RESPONSE_HEADERS)
+
+
+router = APIRouter(prefix=CASES_PATH, tags=["investigation"], dependencies=[Depends(_private_response)])
+
+
+def _case_summary(snapshot_id: UUID, created_at: datetime, details: dict) -> dict:
+    path = f"{CASES_PATH}/{snapshot_id}"
+    return {
+        "snapshot_id": str(snapshot_id),
+        "case_id": details["case_id"],
+        "batch_ids": details["batch_ids"],
+        "created_at": timestamp(created_at),
+        "graph_version": details["graph_version"],
+        "gap_count": len(details["gaps"]),
+        "links": {"case": path, "timeline": f"{path}/timeline", "graph": f"{path}/graph"},
+    }
+
+
+def _case(session: Session, snapshot_id: UUID) -> GraphSnapshot:
+    snapshot = session.get(GraphSnapshot, snapshot_id)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="Case snapshot not found")
+    return snapshot
+
+
+def _evidence_links(snapshot_id: UUID, ref: str) -> dict:
+    path = f"{CASES_PATH}/{snapshot_id}/evidence/{ref}"
+    return {"detail": path, "raw": f"{path}/raw"}
+
+
+@router.get("")
+def list_cases(session: Database, limit: PageLimit = 50, offset: PageOffset = 0) -> dict:
+    """List saved case snapshots in reverse creation order."""
+    rows = session.execute(
+        select(GraphSnapshot.id, GraphSnapshot.created_at, GraphSnapshot.details)
+        .order_by(GraphSnapshot.created_at.desc(), GraphSnapshot.id.desc())
+        .offset(offset).limit(limit + 1)
+    ).all()
+    return {
+        "items": [_case_summary(*row) for row in rows[:limit]],
+        "next_offset": offset + limit if len(rows) > limit else None,
+    }
+
+
+@router.get("/{snapshot_id}")
+def case_detail(snapshot_id: UUID, session: Database) -> dict:
+    """Read case metadata and links for an exact graph snapshot."""
+    snapshot = _case(session, snapshot_id)
+    return {
+        **_case_summary(snapshot.id, snapshot.created_at, snapshot.details),
+        "gaps": snapshot.details["gaps"],
+    }
+
+
+def _timeline_entities(session: Session, snapshot_id: UUID, ids: set[str]) -> dict[str, list[str]]:
+    by_event = defaultdict(list)
+    if ids:
+        details = session.scalars(select(GraphNode.details).where(
+            GraphNode.snapshot_id == snapshot_id,
+            GraphNode.details["event_ids"].has_any(cast(sorted(ids), ARRAY(Text))),
+        ))
+        for node in details:
+            for event_id in ids.intersection(node["event_ids"]):
+                by_event[event_id].append(node["entity_id"])
+    return by_event
+
+
+@router.get("/{snapshot_id}/timeline")
+def timeline(snapshot_id: UUID, session: Database, limit: PageLimit = 50, offset: PageOffset = 0) -> dict:
+    """Read canonical events in the selected batches in UTC occurrence order."""
+    snapshot = _case(session, snapshot_id)
+    batches = [UUID(value) for value in snapshot.details["batch_ids"]]
+    occurred_at = CanonicalEvent.payload["time"]["event_time"].astext
+    # Canonical times are UTC and have no insignificant trailing fractional zeros.
+    seconds = func.left(occurred_at, 19).collate("C")
+    fraction = func.split_part(func.rtrim(occurred_at, "Z"), ".", 2).collate("C")
+    rows = session.execute(
+        select(
+            CanonicalEvent.id, CanonicalEvent.origin_batch_id, CanonicalEvent.origin_line_number,
+            CanonicalEvent.payload["event_type"].astext.label("event_type"),
+            occurred_at.label("occurred_at"),
+            CanonicalEvent.payload["source"]["source_type"].astext.label("source_type"),
+        ).where(CanonicalEvent.origin_batch_id.in_(batches))
+        .order_by(seconds.asc().nulls_last(), fraction, CanonicalEvent.id)
+        .offset(offset).limit(limit + 1)
+    ).all()
+    events = rows[:limit]
+    entity_ids = _timeline_entities(session, snapshot_id, {str(event.id) for event in events})
+    unverified = {
+        event_id
+        for gap in snapshot.details["gaps"] if gap["reason"] == "unverified_source_evidence"
+        for event_id in gap["event_ids"]
+    }
+    items = []
+    for event in events:
+        event_id = str(event.id)
+        ref = f"{event.origin_batch_id}:{event.origin_line_number}"
+        items.append({
+            "event_id": event_id,
+            "event_type": event.event_type,
+            "occurred_at": event.occurred_at,
+            "source_type": event.source_type,
+            "entity_ids": sorted(entity_ids[event_id]),
+            "evidence_ref": ref,
+            "evidence_status_at_build": "unverified" if event_id in unverified else "verified",
+            "evidence_links": _evidence_links(snapshot_id, ref),
+        })
+    return {"snapshot_id": str(snapshot_id), "items": items, "next_offset": offset + limit if len(rows) > limit else None}
+
+
+@router.get("/{snapshot_id}/graph")
+def case_graph(snapshot_id: UUID, session: Database) -> dict:
+    """Read the nodes, edges and navigable evidence of a saved graph."""
+    graph = graph_snapshot(session, snapshot_id)
+    if graph is None:
+        raise HTTPException(status_code=404, detail="Case snapshot not found")
+    return {
+        **graph,
+        "evidence": [
+            {**item, "links": _evidence_links(snapshot_id, item["evidence_ref"])}
+            for item in graph["evidence"]
+        ],
+    }
+
+
+def _evidence_record(session: Session, snapshot: GraphSnapshot, ref: str) -> dict:
+    record = session.scalar(select(GraphEdgeEvidence.details).where(
+        GraphEdgeEvidence.snapshot_id == snapshot.id, GraphEdgeEvidence.evidence_ref == ref,
+    ).limit(1))
+    if record is not None:
+        return record
+
+    # A timeline can include valid observations that did not support an edge.
+    scenario = snapshot.details["scenario"]
+    if scenario is not None and scenario["evidence_ref"] == ref:
+        return {"kind": "scenario", **scenario}
+    if not ref.startswith("scenario:"):
+        batch_id, line = ref.rsplit(":", 1)
+        if batch_id in snapshot.details["batch_ids"] and int(line) <= 2**31 - 1:
+            row = session.execute(
+                select(
+                    CanonicalEvent.id, CanonicalEvent.origin_line_number,
+                    SourceImportBatch.input_name, SourceImportBatch.connector,
+                    CanonicalEvent.payload["raw_event"]["payload_sha256"].astext.label("sha256"),
+                )
+                .join(SourceImportBatch, SourceImportBatch.id == CanonicalEvent.origin_batch_id)
+                .where(
+                    CanonicalEvent.origin_batch_id == UUID(batch_id),
+                    CanonicalEvent.origin_line_number == int(line),
+                )
+            ).one_or_none()
+            if row is not None:
+                return {
+                    "kind": "event", "evidence_ref": ref, "event_id": str(row.id),
+                    "batch_id": batch_id, "line": row.origin_line_number,
+                    "input_name": row.input_name, "connector": row.connector, "sha256": row.sha256,
+                }
+    raise HTTPException(status_code=404, detail="Evidence not found in case")
+
+
+def _read_evidence(session: Session, snapshot_id: UUID, ref: str) -> tuple[dict, bytes | None]:
+    record = _evidence_record(session, _case(session, snapshot_id), ref)
+    try:
+        raw = (
+            export_graph_scenario(session, snapshot_id) if record["kind"] == "scenario"
+            else export_evidence(session, UUID(record["event_id"]))
+        )
+    except EvidenceIntegrityError:
+        raw, status = None, "failed"
+    else:
+        if raw is None:
+            status = "missing"
+        elif sha256(raw).hexdigest() == (record["sha256"] or "").lower():
+            status = "verified"
+        else:
+            raw, status = None, "failed"
+    return {**record, "integrity_status": status, "links": _evidence_links(snapshot_id, ref)}, raw
+
+
+@router.get("/{snapshot_id}/evidence/{evidence_ref}", responses={404: {"description": "Case or evidence not found"}})
+def evidence_detail(snapshot_id: UUID, evidence_ref: EvidenceRef, session: Database) -> dict:
+    """Read evidence provenance and the result of a fresh integrity check."""
+    details, _ = _read_evidence(session, snapshot_id, evidence_ref)
+    return details
+
+
+@router.get(
+    "/{snapshot_id}/evidence/{evidence_ref}/raw",
+    response_class=Response,
+    responses={
+        200: {"content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}},
+        404: {"description": "Case or evidence not found"},
+        409: {"description": "Evidence is missing or failed integrity verification"},
+    },
+)
+def evidence_raw(snapshot_id: UUID, evidence_ref: EvidenceRef, session: Database) -> Response:
+    """Download byte-exact original evidence after verification."""
+    details, raw = _read_evidence(session, snapshot_id, evidence_ref)
+    if raw is None:
+        raise HTTPException(status_code=409, detail=f"Evidence integrity status: {details['integrity_status']}")
+    return Response(
+        content=raw, media_type="application/octet-stream",
+        headers={**RESPONSE_HEADERS, "Content-Disposition": 'attachment; filename="evidence.bin"'},
+    )

@@ -93,6 +93,20 @@ The complete Task 02 case produced seven graph nodes and matched all seven label
 
 Twenty-three PostgreSQL integration tests and the contract validator passed. The [CLI graph walkthrough](../README.md#通过-cli-生成证据图谱) reproduces the snapshot and evidence exports.
 
+## Task 09 read-only investigation API (D09)
+
+The reference case can be followed from the case list to its saved graph and timeline. All seven confirmed edges resolve to scoped evidence details. Verified downloads matched the five original event lines and the original scenario byte-for-byte.
+
+| Acceptance check | Observed result |
+|---|---|
+| Case and timeline pages | Empty pages returned `200` with empty items. Pagination retained UTC order through nanosecond differences. |
+| IDs and scope | Malformed parameters returned `422`. Unknown snapshots and evidence outside the selected batches returned `404`. |
+| Evidence without a graph edge | Lifecycle timeline events could still be traced and downloaded within the case. |
+| Integrity failure | Changed event and scenario bytes were flagged in evidence details. The raw endpoint returned `409`. A recomputed event digest still failed comparison against the snapshot digest. |
+| Read-only API | The investigation routes exposed GET operations. Write attempts returned `405`. |
+
+Twenty-seven PostgreSQL integration tests and the contract validator passed. The [API walkthrough](../README.md#使用只读调查-api) gives the commands.
+
 ## Task 10 benchmark dataset and scorer (D09)
 
 Benchmark Dataset v0.1 ran on PostgreSQL 16.2 from freshly migrated schemas. Two runs produced identical reports and cleaned up their temporary schemas. All twelve cases passed. The complete case recovered all seven expected relationships.
@@ -109,6 +123,20 @@ Benchmark Dataset v0.1 ran on PostgreSQL 16.2 from freshly migrated schemas. Two
 | Expected duplicate rows linked to the original | 5 / 5 |
 
 The no-access and scanner cases validated the distinction between an observed request and a human click. The nearby-unrelated and shared-IP cases retained identity boundaries. The benchmark also verified absent Sysmon data, one identity conflict, two timestamp rejections, late-arrival ordering and the intentional byte mismatch. The [benchmark commands](../README.md#运行-benchmark-v01) reproduce the score and per-case diagnostics.
+
+## Task 11 end-to-end pre-acceptance (D10)
+
+The acceptance script replays one live synthetic activity through the loopback service, imports its exported JSONL, builds a case graph, follows evidence through the investigation API, and scores Benchmark v0.1. The benchmark file and batch digests are captured in the generated report. See the [pre-acceptance commands](../README.md#端到端预验收).
+
+| Gate | Observed result |
+|---|---|
+| G1 Lab | Two replays returned byte-identical exports and counts. PSL and Wazuh exports contained 5 and 2 rows. Cross-origin replay returned HTTP `403`. |
+| G2 Ingestion | All 7 live exports normalized and passed the canonical schema. All 7 repeats linked to the original IDs and added zero events. The benchmark also exercised conflicting IDs and invalid timestamps. |
+| G3 Graph | The live graph contained all 7 relationships. The benchmark measured 83 entity and 76 relationship true positives, with zero false positives or negatives. |
+| G4 Provenance | The API returned 7 original event rows and 1 original scenario, all byte-exact and hash-verified. Changing one input line caused a recorded hash mismatch. |
+| G5 Reproducibility | The functional demo and all 12 benchmark cases passed on a fresh PostgreSQL 16.2 database and loopback Uvicorn. The Docker deployment check is tracked separately. |
+
+The local executor's Docker check returned `socket: operation not permitted` when connecting to the daemon. The Phase 1 Acceptance workflow runs the same demo and the automated tests after a clean Compose deployment, and retains the reports and service logs as a workflow artifact.
 
 [psl-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/psl.jsonl
 [terminal-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/terminal.jsonl

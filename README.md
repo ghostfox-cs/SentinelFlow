@@ -134,6 +134,27 @@ docker compose exec -T app python -m sentinelflow.cli export-graph-scenario %SNA
 
 在 `edges[].evidence_refs` 中找到证据编号，再用图谱的 `evidence` 清单查找来源。事件证据列出原文件、行号和 `event_id`，可用前文的 `export-evidence` 导出。场景证据使用 `export-graph-scenario`。仅分析单源或缺少场景文件时，可传入已有批次并省略 `--scenario`，通过 `gaps` 查看证据缺口。
 
+## 使用只读调查 API
+
+服务运行后，用 Windows CMD 查询已保存的案件快照。沿用生成图谱时取得的 `SNAPSHOT_ID`，或从案件列表的 `items[].snapshot_id` 获取。
+
+```cmd
+curl.exe -fsS "http://127.0.0.1:8000/api/v1/cases"
+curl.exe -fsS "http://127.0.0.1:8000/api/v1/cases/%SNAPSHOT_ID%"
+curl.exe -fsS "http://127.0.0.1:8000/api/v1/cases/%SNAPSHOT_ID%/timeline?limit=20"
+curl.exe -fsS "http://127.0.0.1:8000/api/v1/cases/%SNAPSHOT_ID%/graph"
+```
+
+在图谱的 `edges[].evidence_refs` 中选取一个证据引用，再在 `evidence` 清单中找到同名条目的 `links.detail` 和 `links.raw`。详情展示最新的 SHA-256 核验结果，原文下载返回通过核验的字节。也可以将证据引用填入下方命令。
+
+```cmd
+set "EVIDENCE_REF=在这里填入对应的证据引用"
+curl.exe -fsS "http://127.0.0.1:8000/api/v1/cases/%SNAPSHOT_ID%/evidence/%EVIDENCE_REF%"
+curl.exe -fsS "http://127.0.0.1:8000/api/v1/cases/%SNAPSHOT_ID%/evidence/%EVIDENCE_REF%/raw" -o evidence.bin
+```
+
+列表和时间线支持 `limit` 和 `offset` 分页。有下一页时使用响应中的 `next_offset`。完整字段和状态码见 [调查 API 契约](docs/data-contracts.md#read-only-investigation-api)。
+
 ## 运行 Benchmark v0.1
 
 启动 Compose 后，用 Windows CMD 检查固定样本的 SHA-256，再运行 12 案评分。第二条命令将报告写到当前目录。
@@ -144,6 +165,18 @@ docker compose exec -T app python -m sentinelflow.benchmark > benchmark-report.j
 ```
 
 评分器在 PostgreSQL 中为每案创建临时 schema，独立迁移、导入和评分，结束后清理临时 schema。分数包含实体和关系的 TP、FP、FN、Precision、Recall、确认边证据覆盖率及去重结果。退出码 `0` 表示通过，`1` 表示评分或断言失败，`2` 表示样本或数据库错误。见 [数据集和评分规则](docs/data-contracts.md#benchmark-dataset-v01)。
+
+## 端到端预验收
+
+在仓库根目录使用专用 Compose 项目运行。此流程会创建一场本地演练，把两次回放的导出用于导入和建图，再通过调查 API 下载证据并运行 12 案 Benchmark。
+
+```cmd
+for /f %i in ('git rev-parse HEAD') do set "SF_REVISION=%i"
+docker compose -p sentinelflow-acceptance up --build --wait
+docker compose -p sentinelflow-acceptance exec -T app python -m sentinelflow.acceptance --revision %SF_REVISION% > acceptance-report.json
+```
+
+报告包含代码和数据版本、活动统计、导入及去重计数、图谱快照、证据核验和逐案评分。GitHub 的 Phase 1 Acceptance 工作流从新检出启动 Compose，并保存自动化测试和验收报告。预验收状态见 [D10 验收记录](docs/verification.md#task-11-end-to-end-pre-acceptance-d10)。
 
 ## Python 开发模式
 
