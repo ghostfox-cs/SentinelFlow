@@ -8,21 +8,19 @@ from uuid import UUID
 
 from fastapi.responses import JSONResponse
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
-from sqlalchemy import Text, cast, func, select
+from sqlalchemy import Text, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
 from sentinelflow.evidence import EvidenceIntegrityError, export_evidence, export_evidence_ref, inspect_evidence
 from sentinelflow.graph import export_graph_scenario, graph_snapshot
+from sentinelflow.investigation_security import CASES_PATH, EVIDENCE_PATTERN, RESPONSE_HEADERS
 from sentinelflow.models import EvidenceRecord, CanonicalEvent, GraphEdgeEvidence, GraphNode, GraphSnapshot, SourceImportBatch
 from sentinelflow.serialization import timestamp
 from sentinelflow.snapshots import SnapshotIntegrityError, timeline_rows
 from sentinelflow.web import Database
 
-CASES_PATH = "/api/v1/cases"
-RESPONSE_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
-UUID_PATTERN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-EvidenceRef = Annotated[str, Path(pattern=rf"^(?:{UUID_PATTERN}:[1-9][0-9]{{0,9}}|scenario:sha256:[0-9a-f]{{64}})$")]
+EvidenceRef = Annotated[str, Path(pattern=rf"^{EVIDENCE_PATTERN}$")]
 PageLimit = Annotated[int, Query(ge=1, le=100)]
 PageOffset = Annotated[int, Query(ge=0, le=2**31 - 1)]
 
@@ -50,7 +48,8 @@ def _case_summary(snapshot_id: UUID, created_at: datetime, details: dict) -> dic
 
 def _case(session: Session, snapshot_id: UUID) -> GraphSnapshot:
     snapshot = session.get(GraphSnapshot, snapshot_id)
-    if snapshot is None:
+    principal = session.info.get("investigation_principal")
+    if snapshot is None or (principal is not None and not principal.allows(snapshot.id, snapshot.details["case_id"])):
         raise HTTPException(status_code=404, detail="Case snapshot not found")
     return snapshot
 
@@ -59,6 +58,7 @@ def _verified_graph(session, snapshot_id):
     try:
         return graph_snapshot(session, snapshot_id)
     except SnapshotIntegrityError as error:
+        _audit_reason(session, "snapshot_digest_mismatch")
         raise HTTPException(status_code=409, detail=str(error), headers=RESPONSE_HEADERS) from error
 
 
@@ -70,9 +70,15 @@ def _evidence_links(snapshot_id: UUID, ref: str) -> dict:
 @router.get("")
 def list_cases(session: Database, limit: PageLimit = 50, offset: PageOffset = 0) -> dict:
     """List saved case snapshots in reverse creation order."""
+    statement = select(GraphSnapshot.id, GraphSnapshot.created_at, GraphSnapshot.details)
+    principal = session.info.get("investigation_principal")
+    if principal is not None and not principal.all_cases:
+        statement = statement.where(or_(
+            GraphSnapshot.id.in_(principal.snapshot_ids),
+            GraphSnapshot.details["case_id"].astext.in_(principal.case_ids),
+        ))
     rows = session.execute(
-        select(GraphSnapshot.id, GraphSnapshot.created_at, GraphSnapshot.details)
-        .order_by(GraphSnapshot.created_at.desc(), GraphSnapshot.id.desc())
+        statement.order_by(GraphSnapshot.created_at.desc(), GraphSnapshot.id.desc())
         .offset(offset).limit(limit + 1)
     ).all()
     return {
@@ -162,6 +168,7 @@ def timeline(snapshot_id: UUID, session: Database, limit: PageLimit = 50, offset
 @router.get("/{snapshot_id}/graph")
 def case_graph(snapshot_id: UUID, session: Database) -> dict:
     """Read the nodes, edges and navigable evidence of a saved graph."""
+    _case(session, snapshot_id)
     graph = _verified_graph(session, snapshot_id)
     if graph is None:
         raise HTTPException(status_code=404, detail="Case snapshot not found")
@@ -212,8 +219,17 @@ def _evidence_record(session: Session, snapshot: GraphSnapshot, ref: str) -> dic
     raise HTTPException(status_code=404, detail="Evidence not found in case")
 
 
+def _audit_reason(session, reason):
+    state = session.info.get("investigation_state")
+    if state is not None:
+        state.investigation_reason = reason
+
+
 def _read_evidence(session: Session, snapshot_id: UUID, ref: str) -> tuple[dict, bytes | None]:
     snapshot = _case(session, snapshot_id)
+    principal = session.info.get("investigation_principal")
+    audit = {"actor": principal.name if principal else "api",
+             "request_id": session.info.get("investigation_request_id")}
     graph = _verified_graph(session, snapshot_id)
     frozen = next((item for item in graph.get("input_manifest", {}).get("evidence_index", [])
                    if item["evidence_ref"] == ref), None)
@@ -232,14 +248,14 @@ def _read_evidence(session: Session, snapshot_id: UUID, ref: str) -> tuple[dict,
                     **{key: origin[key] for key in ("batch_id", "line", "input_name", "connector") if key in origin},
                 }
         catalog, raw = inspect_evidence(session, ref, expected_bytes=frozen["byte_sha256"],
-                                        expected_manifest=frozen["manifest_sha256"], actor="api")
+                                        expected_manifest=frozen["manifest_sha256"], **audit)
         if frozen["manifest_sha256"] is None or frozen["byte_sha256"] is None:
             raw = None
         status = ("verified" if raw is not None else
                   "failed" if catalog and catalog["integrity"] == "mismatch" else "missing")
     else:
         record = _evidence_record(session, snapshot, ref)
-        catalog, _ = inspect_evidence(session, ref, expected_bytes=record["sha256"], actor="api")
+        catalog, _ = inspect_evidence(session, ref, expected_bytes=record["sha256"], **audit)
         try:
             if record["kind"] == "scenario":
                 raw = export_graph_scenario(session, snapshot_id)
@@ -258,6 +274,8 @@ def _read_evidence(session: Session, snapshot_id: UUID, ref: str) -> tuple[dict,
                 raw, status = None, "failed"
         if catalog and catalog["integrity"] != "verified":
             raw, status = None, "failed" if catalog["integrity"] == "mismatch" else "missing"
+    if raw is None:
+        _audit_reason(session, (catalog and catalog["reason"]) or "evidence_unavailable")
     return {**record, "integrity_status": status, "catalog": catalog, "at_build": frozen,
             "links": _evidence_links(snapshot_id, ref)}, raw
 

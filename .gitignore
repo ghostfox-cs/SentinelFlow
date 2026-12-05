@@ -6,3 +6,5 @@ __pycache__/
 !.env.example
 acceptance-output/
 release-output/
+*.token
+investigation-accounts.json

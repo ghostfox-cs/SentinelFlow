@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from hashlib import sha256
@@ -14,6 +15,7 @@ from uuid import UUID
 
 from sentinelflow import __version__
 from sentinelflow.contracts import validate_event
+from sentinelflow.investigation_security import CASES_PATH
 from sentinelflow.replay import REFERENCE_CASE
 from sentinelflow.serialization import json_line, source_line_bytes
 
@@ -39,7 +41,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class LocalHTTP:
-    def __init__(self, base: str):
+    def __init__(self, base: str, token: str | None = None):
         base = base.rstrip("/")
         parts = urlsplit(base)
         _require(
@@ -48,11 +50,16 @@ class LocalHTTP:
             "Use an HTTP service on 127.0.0.1 or localhost",
         )
         self.base = base
+        self.token = token
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def request(self, path: str, *, status=200, post=False, headers=None):
         _require(path.startswith("/") and not path.startswith("//"), f"Expected a local route, got {path!r}")
-        req = Request(self.base + path, data=b"" if post else None, headers=headers or {})
+        request_headers = dict(headers or {})
+        route = path.partition("?")[0]
+        if self.token and (route == CASES_PATH or route.startswith(f"{CASES_PATH}/")):
+            request_headers["Authorization"] = f"Bearer {self.token}"
+        req = Request(self.base + path, data=b"" if post else None, headers=request_headers)
         try:
             response = self.opener.open(req, timeout=10)
         except HTTPError as error:
@@ -216,7 +223,14 @@ def _verify_evidence(http: LocalHTTP, batches: dict, scenario: Path, graph: dict
 
 
 def run(base_url: str, report: dict) -> None:
-    http = LocalHTTP(base_url)
+    token = os.environ.get("SENTINELFLOW_ACCEPTANCE_TOKEN")
+    if token:
+        rejected_headers, _ = LocalHTTP(base_url).request(CASES_PATH, status=401)
+        _require(rejected_headers.get("WWW-Authenticate") == "Bearer", "Controlled API did not challenge anonymous access")
+        report["investigation_access"] = {"mode": "controlled", "anonymous_status": 401}
+    else:
+        report["investigation_access"] = {"mode": "local"}
+    http = LocalHTTP(base_url, token)
     with TemporaryDirectory(prefix="sentinelflow-acceptance-") as temporary:
         directory = Path(temporary)
         report["stage"] = "G1"
@@ -228,6 +242,8 @@ def run(base_url: str, report: dict) -> None:
         report["g3"], graph, timeline = _graph_api(http, batches, scenario)
         report["stage"] = "G4"
         report["g4"] = _verify_evidence(http, batches, scenario, graph, timeline)
+        if token:
+            report["investigation_access"]["authorized_raw"] = report["g4"]["verified_artifacts"]
     report["stage"] = "benchmark"
     benchmark = _command("sentinelflow.benchmark")
     negatives = [case for case in benchmark["cases"] if case["category"] == "negative"]
