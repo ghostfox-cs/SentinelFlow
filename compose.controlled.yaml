@@ -1,0 +1,13 @@
+services:
+  app:
+    environment:
+      SENTINELFLOW_API_MODE: controlled
+      SENTINELFLOW_API_ACCOUNTS_FILE: /run/secrets/investigation_accounts
+      SENTINELFLOW_TRUSTED_HOSTS: "${SENTINELFLOW_TRUSTED_HOSTS:-}"
+      SENTINELFLOW_DATABASE_URL: "${SENTINELFLOW_APP_DATABASE_URL:?Provide a database URL for controlled API access}"
+    secrets:
+      - investigation_accounts
+
+secrets:
+  investigation_accounts:
+    file: "${SENTINELFLOW_API_ACCOUNTS_PATH:?Provide the path to the investigation verifier file}"

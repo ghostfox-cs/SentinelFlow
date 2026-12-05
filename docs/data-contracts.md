@@ -261,3 +261,25 @@ within that scope. Use `source-audit INSTANCE` for the registration history.
 For a registered import pass `ingest-wazuh FILE --source-instance INSTANCE --scope SCOPE`.
 Explicit scenario assignments to a registered host also require its registered
 `source_instance_id`, in addition to the manager and agent fields.
+
+## Investigation access and audit
+
+Controlled requests send `Authorization: Bearer <account>.<opaque token>`.
+The verifier file holds per-account salted SHA-256 verifiers, action grants,
+and explicit case/grant scopes. `investigation:read` applies to list, case, graph,
+timeline, and evidence metadata. `evidence:raw` additionally permits a verified
+original download from the same authorized case. Case scope is applied before
+list pagination. Out-of-scope and unknown case reads share the same 404 response.
+
+The single-process fixed window allows each identity 60 queries and 10 raw
+requests per minute. Failed authentication is limited separately to 20
+requests per direct peer per minute. Responses include no-store, nosniff and
+a generated request ID. Rate limits return 429 with Retry-After. A missing or
+invalid credential returns 401, a missing action grant returns 403, and
+unavailable bytes or integrity failure return 409.
+
+The API verification audit and access audit both commit before raw bytes
+are sent. Audit failures return a private 503 response. Access records contain
+the account name, action, normalized target, result, timestamp, and request ID.
+The deployment disables access logs and only trusts the direct network peer
+for anonymous throttling. The operator and API database roles can be separate.
