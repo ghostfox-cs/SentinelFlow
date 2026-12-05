@@ -31,9 +31,26 @@ PostgreSQL 16.2 upgraded from Alembic revision `0002` to `0003` and retained the
 | Task 03 PSL download | 5 | 5 | 0 |
 | Wazuh reference with malformed JSON inserted on line 2 | 3 | 2 | 1 |
 
-Line 2 of the mixed file produced `invalid_json` and line 3 was accepted. The CLI reloaded each saved batch with identical results. The [original import manifests][import-manifests] preserve the captured outcomes. Run the [import examples](../README.md#运行演练与导入样本) to reproduce the reference imports.
+Line 2 of the mixed file produced `invalid_json` and line 3 was accepted. The CLI reloaded each saved batch with identical results. The [original import manifests][import-manifests] preserve the captured outcomes. Run the [import examples](../README.md#通过-cli-导入-wazuh-和-psl-jsonl) to reproduce the reference imports.
 
 The combined run passed eight integration tests covering both source profiles, lab exports, invalid fields, malformed JSON and transaction rollback. The contract validator passed the twenty baseline fixtures and the linked reference case. Wazuh acceptance covered synthetic Sysmon Event IDs 1 and 3. Windows Docker Compose startup was pending verification on the target machine at the time of the milestone.
+
+## Task 05 canonical normalization (D05)
+
+A fresh PostgreSQL 16.2 database applied Alembic through revision `0004`. Alembic confirmed the schema matched the models. The readiness and lab routes passed against the migrated database.
+
+| CLI run | Accepted | Duplicate | Conflict | Rejected |
+|---|---:|---:|---:|---:|
+| First Wazuh reference import | 2 | 0 | 0 | 0 |
+| Repeat Wazuh reference import | 0 | 2 | 0 | 0 |
+| First PSL reference import | 3 | 0 | 0 | 0 |
+| Repeat PSL reference import | 0 | 3 | 0 | 0 |
+| Wazuh mixed input | 0 | 1 | 1 | 1 |
+| PSL mixed input | 0 | 1 | 1 | 1 |
+
+Each mixed file contained one reformatted source object, one changed object with the same identity, and one malformed JSON line. Each returned exit code `1`. Repeat imports returned `0` and created zero canonical events. First-batch exports returned all five expected events across the two sources. The reference expectations matched event types, actions, outcomes, UTC occurrence times and mapped attributes.
+
+Twelve PostgreSQL integration tests passed. Coverage includes original and conflicting source bytes, concurrent overlapping batches, rollback after an interrupted read, and readability of a saved Task 04 batch after migration. Both schemas and all twenty contract fixtures also passed validation. See the [CLI import instructions](../README.md#通过-cli-导入-wazuh-和-psl-jsonl) for reproduction.
 
 [psl-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/psl.jsonl
 [terminal-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/terminal.jsonl

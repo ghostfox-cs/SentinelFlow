@@ -2,7 +2,7 @@
 
 **证据驱动的自主安全调查平台** · Evidence-Driven Autonomous Security Investigation Platform
 
-当前版本支持离线安全意识演练、合成终端事件回放，以及 Wazuh 和 PSL JSONL 导入。应用使用 PostgreSQL 保存演练事件、导入记录和逐行处理结果。
+当前版本支持离线安全意识演练、合成终端事件回放，以及 Wazuh 和 PSL JSONL 导入。导入时执行校验、UTC 规范化、去重和冲突记录，结果保存在 PostgreSQL。
 
 ## Windows 本地部署
 
@@ -35,29 +35,48 @@ docker compose logs --tail 60 db migrate app
 
 迁移容器显示 `Exited (0)` 表示迁移成功。
 
-## 运行演练与导入样本
+## 运行演练
 
-在演练页面创建并启动活动，然后点击 **回放演练**。参考回放生成 1 次模拟投递、1 次培训页查看、1 次举报和 2 条合成终端记录。同一活动重复回放时，统计和导出保持一致。页面提供 PSL 和终端事件的 JSONL 下载。
+在演练页面创建并启动活动，然后点击 **回放演练**。参考回放生成 1 次模拟投递、1 次培训页查看、1 次举报和 2 条合成终端记录。同一活动重复回放时，统计和导出保持一致。页面提供 PSL 和合成终端事件的 JSONL 下载。
 
-在仓库根目录执行以下命令以导入内置样本。
+## 通过 CLI 导入 Wazuh 和 PSL JSONL
+
+启动 Compose 后，在包含 `compose.yaml` 的仓库根目录打开 **Windows CMD**。可以先用内置样本验证两种导入命令。
 
 ```cmd
 docker compose exec -T app python -m sentinelflow.cli ingest-wazuh fixtures/contracts/cases/awareness-001/wazuh.jsonl
 docker compose exec -T app python -m sentinelflow.cli ingest-psl fixtures/contracts/cases/awareness-001/psl.jsonl
 ```
 
-导入从页面下载的 PSL 文件时，将下方文件名换成实际路径。
+导入自己的文件时，先将 JSONL 复制到应用容器。下面以项目目录中的 `wazuh.jsonl` 和 `psl.jsonl` 为例。PSL 可使用演练页下载的 PSL 文件，合成终端下载则使用 Wazuh 命令。路径含空格时保留引号。
 
 ```cmd
-docker compose cp .\events.jsonl app:/tmp/events.jsonl
-docker compose exec -T app python -m sentinelflow.cli ingest-psl /tmp/events.jsonl
+docker compose cp ".\wazuh.jsonl" app:/tmp/wazuh.jsonl
+docker compose cp ".\psl.jsonl" app:/tmp/psl.jsonl
+docker compose exec -T app python -m sentinelflow.cli ingest-wazuh /tmp/wazuh.jsonl
+docker compose exec -T app python -m sentinelflow.cli ingest-psl /tmp/psl.jsonl
 ```
 
-导入结果包含 `batch_id`、接收数、接受数和逐行拒收原因。将占位 UUID 换成实际 `batch_id`，即可查询已保存的导入清单。
+两种导入均要求 UTF-8 JSONL，每行一个 JSON 对象。Wazuh 输入为包含 Sysmon Event ID 1 或 3 的管理器告警对象，PSL 输入为 v1.0.0 事件。完整字段要求见 [离线导入契约](docs/data-contracts.md#offline-source-import)。
+
+| 结果 | 含义 |
+|---|---|
+| `accepted` | 新增规范事件 |
+| `duplicate` | 同一来源标识、内容一致，计入导入清单 |
+| `conflict` | 同一来源标识、内容有变，保留原事件和冲突输入 |
+| `rejected` | 输入或事件校验失败，清单记录行号和原因 |
+
+把命令输出的实际 `batch_id` 填入下方 `set` 命令。第一条 CLI 命令查询导入清单。第二条将本批新增的 Canonical Event v1.0.0 写到当前目录。
 
 ```cmd
-docker compose exec -T app python -m sentinelflow.cli import-report 00000000-0000-0000-0000-000000000000
+set "BATCH_ID=00000000-0000-0000-0000-000000000000"
+docker compose exec -T app python -m sentinelflow.cli import-report %BATCH_ID%
+docker compose exec -T app python -m sentinelflow.cli export-canonical %BATCH_ID% > canonical.jsonl
 ```
+
+导入退出码 `0` 表示处理完成，`1` 表示批次已保存且包含冲突或拒收，`2` 表示命令、文件或数据库错误。只有重复记录的批次成功时返回 `0`，规范事件导出为空。
+
+使用旧版 Task 04 数据库时，Compose 启动会应用迁移。原批次仍可查询。如需为旧批次生成规范事件，请重新导入原 JSONL，以便保留源行字节。
 
 ## Python 开发模式
 

@@ -1,19 +1,21 @@
-"""Read local JSONL files and stage source records with a shared import manifest."""
+"""Read local JSONL and commit source records, canonical events and import outcomes."""
 
 import json
 import math
 from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from hashlib import sha256
 from json import JSONDecodeError
 from uuid import UUID, uuid4
 
-from sqlalchemy import insert, select
+from sqlalchemy import Text, cast, insert, select, text
 from sqlalchemy.orm import Session
 
-from sentinelflow.connectors import RejectedRow, validate_psl, validate_wazuh
-from sentinelflow.models import SourceImportBatch, SourceImportRow
-from sentinelflow.serialization import timestamp
+from sentinelflow.connectors import RejectedRow, SourceIdentity, validate_psl, validate_wazuh
+from sentinelflow.models import CanonicalEvent, SourceImportBatch, SourceImportRow
+from sentinelflow.normalization import normalize_event, source_event_uuid
+from sentinelflow.serialization import json_line, timestamp
 
 CONNECTORS = {"psl": validate_psl, "wazuh": validate_wazuh}
 INSERT_CHUNK = 500
@@ -75,8 +77,49 @@ def _parse(line: bytes, number: int) -> dict:
     return record
 
 
+def _record_observation(
+    session: Session, batch: SourceImportBatch, number: int, raw: bytes,
+    payload: dict, identity: SourceIdentity,
+) -> dict:
+    event_id = source_event_uuid(batch.connector, identity, payload)
+    digest = sha256(json_line(payload)).hexdigest()
+    existing_digest = session.scalar(
+        select(CanonicalEvent.source_payload_sha256).where(CanonicalEvent.id == event_id)
+    )
+    row = {
+        "status": "accepted",
+        "source_event_id": identity.event_id,
+        "source_instance_id": identity.instance_id,
+        "source_event_type": identity.event_type,
+        "payload": payload,
+        "canonical_event_id": event_id,
+        "raw_bytes": raw,
+    }
+    if existing_digest is None:
+        event = normalize_event(
+            batch.connector, payload, identity, event_id, batch.id,
+            number, raw, batch.imported_at,
+        )
+        session.execute(insert(CanonicalEvent).values(
+            id=event_id, origin_batch_id=batch.id, origin_line_number=number,
+            source_payload_sha256=digest, payload=event,
+        ))
+    elif existing_digest == digest:
+        row["status"] = "duplicate"
+    else:
+        row.update(
+            status="conflict",
+            error_code="source_identity_conflict",
+            reason="This source identity already has a different payload. The original event was retained.",
+        )
+    return row
+
+
 def stage_import(session: Session, connector: str, lines: Iterable[bytes], input_name: str) -> dict:
     validate = CONNECTORS[connector]
+    # Serialize batch writers while allowing reports to read committed events. This keeps
+    # the first observation stable even when concurrent files contain different line orders.
+    session.execute(text("LOCK TABLE canonical_events IN SHARE ROW EXCLUSIVE MODE"))
     batch = SourceImportBatch(
         id=uuid4(), connector=connector, input_name=input_name, imported_at=datetime.now(UTC)
     )
@@ -88,7 +131,9 @@ def stage_import(session: Session, connector: str, lines: Iterable[bytes], input
         row = {"batch_id": batch.id, "line_number": number}
         try:
             payload = _parse(line, number)
+            raw = line.removesuffix(b"\r\n") if line.endswith(b"\r\n") else line.removesuffix(b"\n")
             identity = validate(payload)
+            row.update(_record_observation(session, batch, number, raw, payload, identity))
         except RejectedRow as error:
             row.update(status="rejected", error_code=error.code, reason=str(error))
         except RecursionError:
@@ -96,14 +141,6 @@ def stage_import(session: Session, connector: str, lines: Iterable[bytes], input
                 status="rejected",
                 error_code="invalid_json_value",
                 reason="JSON value exceeds supported nesting",
-            )
-        else:
-            row.update(
-                status="accepted",
-                source_event_id=identity.event_id,
-                source_instance_id=identity.instance_id,
-                source_event_type=identity.event_type,
-                payload=payload,
             )
         pending.append(row)
         if len(pending) == INSERT_CHUNK:
@@ -122,6 +159,7 @@ def _manifest(session: Session, batch: SourceImportBatch) -> dict:
             SourceImportRow.source_event_id,
             SourceImportRow.source_instance_id,
             SourceImportRow.source_event_type,
+            cast(SourceImportRow.canonical_event_id, Text).label("canonical_event_id"),
             SourceImportRow.error_code,
             SourceImportRow.reason,
         )
@@ -137,6 +175,8 @@ def _manifest(session: Session, batch: SourceImportBatch) -> dict:
         "imported_at": timestamp(batch.imported_at),
         "received": len(records),
         "accepted": counts["accepted"],
+        "duplicate": counts["duplicate"],
+        "conflict": counts["conflict"],
         "rejected": counts["rejected"],
         "records": records,
     }
@@ -145,3 +185,13 @@ def _manifest(session: Session, batch: SourceImportBatch) -> dict:
 def import_report(session: Session, batch_id: UUID) -> dict | None:
     batch = session.get(SourceImportBatch, batch_id)
     return _manifest(session, batch) if batch is not None else None
+
+
+def export_canonical(session: Session, batch_id: UUID) -> list[dict] | None:
+    if session.get(SourceImportBatch, batch_id) is None:
+        return None
+    return list(session.scalars(
+        select(CanonicalEvent.payload)
+        .where(CanonicalEvent.origin_batch_id == batch_id)
+        .order_by(CanonicalEvent.origin_line_number)
+    ))

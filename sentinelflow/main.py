@@ -15,7 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from sentinelflow import __version__, lab
 from sentinelflow.database import database_url, make_engine, make_session_factory
-from sentinelflow.models import Campaign, LabEvent, SourceImportBatch, SourceImportRow
+from sentinelflow.models import Campaign, CanonicalEvent, LabEvent, SourceImportBatch, SourceImportRow
 from sentinelflow.serialization import json_line
 
 PAGE = Template((Path(__file__).parent / "templates/lab.html").read_text(encoding="utf-8"))
@@ -103,7 +103,8 @@ def create_app(url: str | None = None) -> FastAPI:
                 connection.execute(select(Campaign.terminal_replay).limit(0))
                 connection.execute(select(LabEvent.id).limit(0))
                 connection.execute(select(SourceImportBatch.id).limit(0))
-                connection.execute(select(SourceImportRow.line_number).limit(0))
+                connection.execute(select(SourceImportRow.canonical_event_id).limit(0))
+                connection.execute(select(CanonicalEvent.id).limit(0))
         except SQLAlchemyError:
             return JSONResponse({"status": "unavailable"}, status_code=503)
         return {"status": "ready"}
