@@ -1,0 +1,14 @@
+{
+  "version": "0.1.1",
+  "seed": 7618,
+  "cases": [
+    {"id": "B01", "operation": "conflict", "inputs": ["original.jsonl", "conflict.jsonl"]},
+    {"id": "B02", "operation": "alter_bytes", "inputs": ["original.jsonl"]},
+    {"id": "B03", "operation": "alter_manifest", "inputs": ["original.jsonl"]},
+    {"id": "B04", "operation": "alter_snapshot", "inputs": ["original.jsonl"]},
+    {"id": "B05", "operation": "rebuild", "inputs": ["original.jsonl", "supplement.jsonl"]},
+    {"id": "B06", "operation": "separate_instances", "inputs": ["original.jsonl"]},
+    {"id": "B07", "operation": "alias_collision", "inputs": ["original.jsonl"]},
+    {"id": "B08", "operation": "purge", "inputs": ["original.jsonl"]}
+  ]
+}
