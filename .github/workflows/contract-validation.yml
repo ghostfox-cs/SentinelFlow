@@ -2,7 +2,7 @@ name: Contract Validation
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'phase-1/task*']
     paths:
       - "schemas/**"
       - "fixtures/contracts/**"

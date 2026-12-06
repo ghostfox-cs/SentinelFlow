@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
+from sentinelflow import __version__
 from sentinelflow.contracts import validate_event
 from sentinelflow.main import create_app
 from sentinelflow.replay import REFERENCE_CASE
@@ -37,7 +38,7 @@ def _snapshot(client: TestClient, route: str) -> tuple[bytes, bytes, dict]:
 def test_health_without_database():
     app = create_app("postgresql+psycopg://unused@127.0.0.1:1/unused")
     with TestClient(app, base_url="http://localhost") as client:
-        assert client.get("/health").json() == {"status": "ok", "version": "0.1.0"}
+        assert client.get("/health").json() == {"status": "ok", "version": __version__}
         assert client.get("/ready").status_code == 503
 
 

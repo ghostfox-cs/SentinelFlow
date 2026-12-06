@@ -1,10 +1,15 @@
+x-sentinelflow-build: &sentinelflow-build
+  context: .
+  args:
+    SENTINELFLOW_REVISION: ${SENTINELFLOW_REVISION:-}
+
 services:
   db:
-    image: postgres:16
+    image: postgres:16.16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
     environment:
       POSTGRES_DB: sentinelflow
       POSTGRES_USER: sentinelflow
-      POSTGRES_PASSWORD: sentinelflow-local
+      POSTGRES_PASSWORD: "${SENTINELFLOW_DB_PASSWORD:-sentinelflow-local}"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -14,18 +19,18 @@ services:
       retries: 15
 
   migrate:
-    build: .
+    build: *sentinelflow-build
     environment:
-      SENTINELFLOW_DATABASE_URL: &database_url postgresql+psycopg://sentinelflow:sentinelflow-local@db:5432/sentinelflow
+      SENTINELFLOW_DATABASE_URL: "${SENTINELFLOW_MIGRATION_DATABASE_URL:-postgresql+psycopg://sentinelflow:${SENTINELFLOW_DB_PASSWORD:-sentinelflow-local}@db:5432/sentinelflow}"
     command: ["alembic", "upgrade", "head"]
     depends_on:
       db:
         condition: service_healthy
 
   app:
-    build: .
+    build: *sentinelflow-build
     environment:
-      SENTINELFLOW_DATABASE_URL: *database_url
+      SENTINELFLOW_DATABASE_URL: "${SENTINELFLOW_APP_DATABASE_URL:-postgresql+psycopg://sentinelflow:${SENTINELFLOW_DB_PASSWORD:-sentinelflow-local}@db:5432/sentinelflow}"
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:

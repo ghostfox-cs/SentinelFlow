@@ -204,3 +204,34 @@ set "SENTINELFLOW_TEST_DATABASE_URL=postgresql+psycopg://user:password@127.0.0.1
 - [数据契约、导入格式与参考样本](docs/data-contracts.md)
 - [里程碑验收与复现方法](docs/verification.md)
 - [v0.1.0-rc.1 候选版本与结项复验](docs/release-v0.1.0-rc.1.md)
+
+### v0.1.1 部署与升级
+
+Linux 在仓库目录运行以下命令，以便把本次源码 SHA 写入镜像和快照。
+
+```bash
+export SENTINELFLOW_REVISION="$(git rev-parse HEAD)"
+docker compose up --build --wait
+curl -fsS http://127.0.0.1:8000/ready
+```
+
+Windows CMD 使用以下命令。Docker Desktop 使用 Linux containers。
+
+```cmd
+for /f %i in ('git rev-parse HEAD') do set "SENTINELFLOW_REVISION=%i"
+docker compose up --build --wait
+curl.exe -fsS http://127.0.0.1:8000/ready
+```
+
+从 0006 升级前先暂停使用旧实例写入并备份。沿用原 Compose 项目名和数据卷。
+```bash
+docker compose stop app
+docker compose exec -T db pg_dump -U sentinelflow -Fc --no-owner -d sentinelflow > sentinelflow-0006.dump
+docker compose up --build --wait
+```
+
+在 Windows CMD 也可使用上述备份重定向。请使用 CMD 保存二进制 dump。
+`/ready` 返回 503 时，查看 `docker compose ps -a` 和 `docker compose logs migrate`。
+可使用 `.env.example` 配置数据库连接。已有卷的密码应与现有数据库角色一致。
+升级失败时，将备份恢复到独立 PostgreSQL 实例，抽核原证据后切换回已验证的旧镜像。
+升级演练与日志的具体口径见 [v0.1.1 发布验收](docs/release-v0.1.1.md)。
