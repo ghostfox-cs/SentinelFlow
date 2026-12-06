@@ -1,0 +1,151 @@
+name: Phase 2 Acceptance
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, 'phase-2/closeout-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  investigation-acceptance:
+    name: Verify Phase 2 engineering acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT_NAME: sentinelflow-phase-2-${{ github.run_id }}-${{ github.run_attempt }}
+      SENTINELFLOW_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      SENTINELFLOW_HOST_PORT: '8000'
+      REPORTS: acceptance-output/phase-2
+    services:
+      postgres:
+        image: postgres:16.16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
+        env:
+          POSTGRES_USER: sentinelflow
+          POSTGRES_PASSWORD: sentinelflow-ci
+          POSTGRES_DB: sentinelflow_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U sentinelflow -d sentinelflow_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - name: Configure Git object format
+        run: git config --global init.defaultObjectFormat sha256
+
+      - name: Fetch repository history
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out and record the exact candidate
+        run: |
+          if ! git cat-file -e "${SENTINELFLOW_REVISION}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SENTINELFLOW_REVISION"
+          fi
+          git checkout --detach "$SENTINELFLOW_REVISION"
+          test "$(git rev-parse HEAD)" = "$SENTINELFLOW_REVISION"
+          mkdir -p "$REPORTS"
+          printf '%s\n' "$SENTINELFLOW_REVISION" > "$REPORTS/revision.txt"
+          printf 'REPLAYS=%s\n' "$(mktemp -d "$RUNNER_TEMP/phase-2-replays.XXXXXXXX")" >> "$GITHUB_ENV"
+          sha256sum requirements.txt requirements-dev.txt fixtures/benchmark/v0.2/cases.json \
+            fixtures/benchmark/v0.2/real_slices/manifest.json \
+            fixtures/benchmark/v0.2/botsv3/{manifest,selection}.json > "$REPORTS/inputs-sha256.txt"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Run contract, database and security regressions
+        env:
+          SENTINELFLOW_TEST_DATABASE_URL: postgresql+psycopg://sentinelflow:sentinelflow-ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/sentinelflow_test
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python scripts/validate_contracts.py | tee "$REPORTS/contracts.log"
+          python -m pytest -q --junitxml="$REPORTS/tests.xml"
+          SENTINELFLOW_DATABASE_URL="$SENTINELFLOW_TEST_DATABASE_URL" \
+            python -m sentinelflow.benchmark --layered > "$REPORTS/layered.json"
+
+      - name: Capture Benchmark v0.2, H1–H3 and BOTS v3
+        env:
+          SENTINELFLOW_DATABASE_URL: postgresql+psycopg://sentinelflow:sentinelflow-ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/sentinelflow_test
+        run: |
+          status=0
+          python -m sentinelflow.benchmark_v2 --replay-dir "$REPLAYS/benchmark" \
+            > "$REPORTS/benchmark-v02.json" || status=$?
+          # The draft-label scorer exits 1 on label disagreement. Check the engineering criteria offline.
+          test "$status" -le 1
+          python -m scripts.replay_botsv3 --out "$REPLAYS/bots" --capture-replay > "$REPORTS/bots-report.json"
+
+      - name: Run the Phase 2 demo twice in clean Compose
+        run: |
+          umask 077
+          docker compose config --quiet
+          docker compose up --build --wait --wait-timeout 120
+          curl -fsS "http://127.0.0.1:$SENTINELFLOW_HOST_PORT/ready" > "$REPORTS/readiness.json"
+          docker compose exec -T db psql -U sentinelflow -Atc \
+            'SELECT version_num FROM alembic_version' > "$REPORTS/migration-head.txt"
+          app_image="$(docker inspect --format '{{.Image}}' "$(docker compose ps -q app)")"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$app_image")" = "$SENTINELFLOW_REVISION"
+          printf '%s\n' "$app_image" > "$REPORTS/app-image.txt"
+
+          for attempt in 1 2; do
+            name="demo-$attempt"
+            docker compose exec -T app python -m sentinelflow.demo \
+              --package-out "/tmp/$name.package.json" --report-out "/tmp/$name.md" > "$REPORTS/$name.json"
+            for suffix in package.json md; do
+              docker compose exec -T app cat -- "/tmp/$name.$suffix" > "$REPLAYS/$name.$suffix"
+            done
+          done
+          snapshot="$(jq -er .snapshot_id "$REPORTS/demo-2.json")"
+          docker compose exec -T app python -m sentinelflow.cli investigate "$snapshot" \
+            --replay-bundle-out /tmp/demo.replay.json > /dev/null
+          docker compose exec -T app cat -- /tmp/demo.replay.json > "$REPLAYS/demo.replay.json"
+
+      - name: Verify the complete acceptance set without network access
+        run: |
+          docker run --rm --pull never --network none -i --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$REPLAYS,target=/replays,readonly" \
+            --mount "type=bind,source=$PWD/$REPORTS,target=/reports,readonly" \
+            "$(cat "$REPORTS/app-image.txt")" python - /replays /reports \
+            < scripts/verify_phase2_acceptance.py > "$REPORTS/verification.json"
+
+      - name: Record acceptance evidence digests
+        if: always()
+        run: |
+          mkdir -p "$REPORTS"
+          cd "$REPORTS"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+          if test -s SHA256SUMS; then
+            sha256sum -c SHA256SUMS
+          fi
+
+      - name: Upload Phase 2 acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase-2-acceptance
+          path: acceptance-output/phase-2/
+          if-no-files-found: error
+
+      - name: Tear down Compose and remove replay inputs
+        if: always()
+        run: |
+          if test -n "${REPLAYS:-}"; then
+            trap 'rm -rf -- "$REPLAYS"' EXIT
+          fi
+          docker compose down --volumes
