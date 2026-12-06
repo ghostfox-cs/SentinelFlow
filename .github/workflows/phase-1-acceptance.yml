@@ -34,15 +34,26 @@ jobs:
       - name: Configure Git object format
         run: git config --global init.defaultObjectFormat sha256
 
-      - name: Check out the exact candidate
+      - name: Fetch repository history
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          ref: refs/heads/main
           fetch-depth: 0
+
+      - name: Check out the event's exact candidate
+        run: |
+          if ! git cat-file -e "${SENTINELFLOW_REVISION}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SENTINELFLOW_REVISION"
+          fi
+          git checkout --detach "$SENTINELFLOW_REVISION"
 
       - name: Verify the candidate and record locked inputs
         run: |
-          test "$(git rev-parse HEAD)" = "$SENTINELFLOW_REVISION"
+          actual_revision="$(git rev-parse HEAD)"
+          if [ "$actual_revision" != "$SENTINELFLOW_REVISION" ]; then
+            printf 'Expected candidate %s, checked out %s\n' "$SENTINELFLOW_REVISION" "$actual_revision" >&2
+            exit 1
+          fi
           mkdir -p acceptance-output
           git rev-parse HEAD > acceptance-output/revision.txt
           sha256sum requirements.txt fixtures/benchmark/v0.1/sha256.json fixtures/benchmark/v0.1.1/sha256.json > acceptance-output/inputs-sha256.txt
