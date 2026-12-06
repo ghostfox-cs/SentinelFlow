@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.1.0",
+  "evidence_ref": "e73c12c0-0000-4000-8000-000000000001:2",
+  "kind": "source_row",
+  "disposition": "rejected",
+  "origin": {
+    "batch_id": "e73c12c0-0000-4000-8000-000000000001",
+    "line": 2,
+    "input_name": "example.jsonl",
+    "connector": "wazuh",
+    "at": "2026-12-06T00:00:00Z"
+  },
+  "event_id": null,
+  "conflicts_with_ref": null,
+  "byte_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "size_bytes": 0,
+  "digest_origin": "at_ingest",
+  "content_sha256": null,
+  "rejection": {
+    "error_code": "invalid_json",
+    "reason": "Malformed JSON at column 1"
+  }
+}

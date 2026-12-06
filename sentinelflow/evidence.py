@@ -4,6 +4,7 @@ import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from hashlib import sha256
+from itertools import islice
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, insert, select, text
@@ -138,24 +139,13 @@ def verify_evidence(
     if batch is None:
         return None
 
-    candidates = enumerate(source_lines, start=1) if source_lines is not None else None
     records = []
     for event, row in batch_origins(session, batch.id):
         record = _reference(event, row)
         expected = record["expected_sha256"]
         stored = _check_bytes(row.raw_bytes if row else None, expected)
         record["stored"] = stored
-        checks = [stored]
-        if candidates is not None:
-            source = next(
-                (source_line_bytes(raw) for line, raw in candidates if line == record["line"]),
-                None,
-            )
-            record["file"] = _check_bytes(source, expected)
-            checks.append(record["file"])
-        record["verified"] = (
-            record["link_status"] == "linked" and all(check["status"] == "verified" for check in checks)
-        )
+        record["verified"] = record["link_status"] == "linked" and stored["status"] == "verified"
         records.append(record)
 
     results = _manifest(batch, records)
@@ -164,24 +154,49 @@ def verify_evidence(
         (entry.line_number, inspect_evidence(session, entry.evidence_ref, actor="cli", request_id=str(run_id))[0])
         for entry in sorted(_catalog_rows(session, batch_id), key=lambda item: item.evidence_ref)
     ]
+    if source_lines is not None:
+        _compare_source_lines(source_lines, records, checked_catalog)
     results["catalog"] = [detail for _, detail in sorted(checked_catalog)]
     by_ref = {item["evidence_ref"]: item for item in results["catalog"]}
     for record in records:
         item = by_ref.get(record["evidence_id"])
         if item is not None:
             record["verified"] = record["verified"] and item["integrity"] == "verified"
-    catalog_failed = any(item["integrity"] != "verified" for item in results["catalog"])
+    has_evidence = bool(records) or any(
+        item["disposition"] == "rejected" for item in results["catalog"]
+    )
+    catalog_failed = any(
+        item["integrity"] != "verified" or item.get("file", {}).get("status", "verified") != "verified"
+        for item in results["catalog"]
+    )
     verified = sum(record["verified"] for record in records)
     failed = len(records) - verified
     results.update(
         compared_file=source_name,
-        status="failed" if failed or (records and catalog_failed) else "empty" if not records else "passed",
+        status=("failed" if failed or catalog_failed else "passed") if has_evidence else "empty",
         verified=verified,
         failed=failed,
     )
     run = EvidenceVerification(id=run_id, batch_id=batch.id, checked_at=datetime.now(UTC), results=results)
     session.add(run)
     return _verification_report(run)
+
+
+def _compare_source_lines(source_lines, records, catalog):
+    checks = {}
+    for record in records:
+        checks.setdefault(record["line"], []).append((record, record["expected_sha256"]))
+    for line, item in catalog:
+        checks.setdefault(line, []).append((item, item.get("byte_sha256")))
+
+    for line, raw in enumerate(islice(source_lines, max(checks, default=0)), start=1):
+        for item, expected in checks.pop(line, ()):
+            item["file"] = _check_bytes(source_line_bytes(raw), expected)
+    for pending in checks.values():
+        for item, expected in pending:
+            item["file"] = _check_bytes(None, expected)
+    for record in records:
+        record["verified"] &= record["file"]["status"] == "verified"
 
 
 def evidence_report(session: Session, verification_id: UUID) -> dict | None:
@@ -221,17 +236,19 @@ def stage_source_evidence(session, batch, line, row, *, conflicts_with_ref, cont
     raw = row["raw_bytes"]
     manifest, availability = source_manifest(batch, line, row, raw, conflict_ref=conflicts_with_ref, content_digest=content_digest)
     # An explicit purge covers repeat observations of the same logical source payload.
-    retired = session.scalar(select(EvidenceRecord.evidence_ref).where(
-        EvidenceRecord.event_id == row["canonical_event_id"],
-        EvidenceRecord.manifest["content_sha256"].astext == manifest["content_sha256"],
-        EvidenceRecord.availability == "purged",
-    ).limit(1))
-    if retired is not None:
-        row.update(raw_bytes=None, payload=None)
-        availability = "purged"
+    event_id = row.get("canonical_event_id")
+    if event_id is not None:
+        retired = session.scalar(select(EvidenceRecord.evidence_ref).where(
+            EvidenceRecord.event_id == event_id,
+            EvidenceRecord.manifest["content_sha256"].astext == manifest["content_sha256"],
+            EvidenceRecord.availability == "purged",
+        ).limit(1))
+        if retired is not None:
+            row.update(raw_bytes=None, payload=None)
+            availability = "purged"
     session.execute(insert(EvidenceRecord).values(
         evidence_ref=manifest["evidence_ref"], batch_id=batch.id, line_number=line,
-        event_id=row["canonical_event_id"], manifest=manifest,
+        event_id=event_id, manifest=manifest,
         manifest_sha256=manifest_digest(manifest), availability=availability, hold=False,
     ))
 
@@ -287,10 +304,12 @@ def inspect_evidence(session, ref, *, expected_manifest=None, expected_bytes=Non
                 .join(SourceImportBatch, SourceImportBatch.id == SourceImportRow.batch_id)
                 .where(SourceImportRow.batch_id == record.batch_id, SourceImportRow.line_number == record.line_number)
             ).one()
-            if (origin["connector"], origin["input_name"], origin["at"], origin["source_event_id"],
-                origin["source_instance_id"], origin["source_event_type"], manifest["disposition"], record.event_id) != (
+            rejection = {"error_code": row.error_code, "reason": row.reason} if row.status == "rejected" else None
+            if (origin.get("connector"), origin.get("input_name"), origin.get("at"), origin.get("source_event_id"),
+                origin.get("source_instance_id"), origin.get("source_event_type"), manifest.get("disposition"),
+                record.event_id, manifest.get("rejection")) != (
                 batch.connector, batch.input_name, timestamp(batch.imported_at), row.source_event_id,
-                row.source_instance_id, row.source_event_type, row.status, row.canonical_event_id,
+                row.source_instance_id, row.source_event_type, row.status, row.canonical_event_id, rejection,
             ) or ("identity" in origin and origin["identity"] != row.source_identity):
                 integrity, reason = "mismatch", "manifest_origin_mismatch"
                 raw = None

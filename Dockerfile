@@ -8,7 +8,7 @@ COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt \
     && python -m pip check \
     && useradd --create-home sentinel
-COPY alembic.ini .
+COPY LICENSE alembic.ini .
 COPY migrations migrations
 COPY schemas schemas
 COPY sentinelflow sentinelflow

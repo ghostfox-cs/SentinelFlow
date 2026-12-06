@@ -182,6 +182,15 @@ The validator checks exact UTF-8 source-line SHA-256 values excluding the delimi
 
 ## Evidence manifest v1.0.0
 
+New rejected rows retain their raw line bytes, SHA-256 and rejection details in the
+operator evidence catalog as manifest version 1.1.0. The same JSONL delimiter
+rules apply even to invalid UTF-8 and blank lines. Use `evidence-manifest BATCH_ID`
+to locate them, `verify-evidence BATCH_ID [--file FILE]` to check them, and
+`export-evidence-ref REF` to retrieve verified bytes. They are excluded from
+investigation API responses and snapshots. Migration 0011 catalogs older rejected
+rows as `legacy_unavailable` with no byte digest. An input read error still rolls
+back the batch. Holds, retention and purge apply per rejected line reference.
+
 The catalog uses the physical line reference `<batch UUID>:<line>` and the
 content-addressed scenario reference `scenario:sha256:<hex>`. A conflict links
 back to the accepted observation. Source bytes exclude only the LF or CRLF

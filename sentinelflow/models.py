@@ -57,7 +57,8 @@ class SourceImportRow(Base):
             "(status = 'rejected' AND payload IS NULL AND source_event_id IS NULL "
             "AND source_instance_id IS NULL AND source_event_type IS NULL "
             "AND canonical_event_id IS NULL AND error_code IS NOT NULL AND reason IS NOT NULL)) "
-            "AND (raw_bytes IS NULL OR (canonical_event_id IS NOT NULL AND payload IS NOT NULL)) "
+            "AND (status = 'rejected' OR raw_bytes IS NULL OR "
+            "(canonical_event_id IS NOT NULL AND payload IS NOT NULL)) "
             "AND (canonical_event_id IS NULL OR ((raw_bytes IS NULL) = (payload IS NULL)))",
             name="ck_source_import_row_outcome",
         ),
