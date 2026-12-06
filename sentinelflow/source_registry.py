@@ -14,6 +14,8 @@ from sentinelflow.serialization import timestamp
 
 VERSION = "1.0.0"
 LEGACY_SCOPE = "local-legacy"
+PRODUCER_ALIAS_TYPE = "producer_identity"
+ASSIGNMENT_ALIAS_TYPE = "assignment_label"
 
 
 def observed_source(connector, identity, payload):
@@ -30,6 +32,39 @@ def _label(value):
 def _alias_key(producer, instance):
     # Fixed length keeps even the largest internationalized key indexable.
     return sha256(json.dumps([_label(producer), _label(instance)], ensure_ascii=False).encode()).hexdigest()
+
+
+def _assignment_alias_key(label):
+    return sha256(json.dumps([_label(label)], ensure_ascii=False).encode()).hexdigest()
+
+
+def resolve_assignment_alias(session, connector, scope_id, label):
+    try:
+        key = (connector, scope_id, ASSIGNMENT_ALIAS_TYPE, _assignment_alias_key(label))
+    except RejectedRow:
+        return None
+    alias = session.get(SourceAlias, key)
+    if alias is None:
+        return None
+    return session.get(RegisteredSourceInstance, alias.instance_id)
+
+
+def seed_assignment_alias(session, registration, instance, label, *, actor, reason):
+    key = (registration.connector, registration.scope_id, ASSIGNMENT_ALIAS_TYPE, _assignment_alias_key(label))
+    existing = session.get(SourceAlias, key)
+    if existing is not None:
+        if existing.instance_id != instance.id:
+            raise RejectedRow("ambiguous_source_alias", "The assignment label is already reserved in this scope")
+        return existing, False
+    entry = SourceAlias(connector=key[0], scope_id=key[1], alias_type=key[2], normalized_value=key[3],
+                        instance_id=instance.id, alias_revision=instance.identity_revision,
+                        effective_at=datetime.now(UTC), approved_by=actor)
+    session.add(entry)
+    _audit(session, instance, "assignment_alias", actor, reason, {
+        "assignment_label": label, "alias_type": ASSIGNMENT_ALIAS_TYPE,
+        "alias_revision": entry.alias_revision, "effective_at": timestamp(entry.effective_at),
+    })
+    return entry, True
 
 
 def _legacy_key(connector, producer, instance):
@@ -176,7 +211,8 @@ def fingerprint_source(connector, payload, binding):
     return normalized
 
 
-def administer_source(session, instance_id, action, *, actor, reason, producer=None, producer_instance=None):
+def administer_source(session, instance_id, action, *, actor, reason, producer=None, producer_instance=None,
+                      assignment_label=None):
     if not actor.strip() or not reason.strip():
         raise RejectedRow("invalid_source_approval", "An operator and approval reason are required")
     _lock_registry(session)
@@ -194,6 +230,19 @@ def administer_source(session, instance_id, action, *, actor, reason, producer=N
                 "producer_id": producer, "producer_instance": producer_instance,
                 "alias_revision": alias.alias_revision, "effective_at": timestamp(alias.effective_at),
             })
+    elif action == "assignment-alias":
+        if instance.status != "active" or registration.status != "active" or not assignment_label:
+            raise RejectedRow("invalid_source_alias", "Assignment alias requires an active source instance and label")
+        key = (registration.connector, registration.scope_id, ASSIGNMENT_ALIAS_TYPE,
+               _assignment_alias_key(assignment_label))
+        existing = session.get(SourceAlias, key)
+        if existing is not None:
+            if existing.instance_id != instance.id:
+                raise RejectedRow("ambiguous_source_alias", "The assignment label is already reserved in this scope")
+        else:
+            instance.identity_revision += 1
+            registration.identity_revision += 1
+            seed_assignment_alias(session, registration, instance, assignment_label, actor=actor, reason=reason)
     else:
         transitions = {"pause": "paused", "resume": "active", "retire": "retired"}
         if instance.status == "retired":

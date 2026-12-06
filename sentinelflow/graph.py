@@ -16,6 +16,7 @@ from sentinelflow.serialization import json_line, timestamp
 from sentinelflow.snapshots import (
     SnapshotIntegrityError, build_snapshot_inputs, snapshot_digest, timeline_rows,
 )
+from sentinelflow.source_registry import LEGACY_SCOPE, resolve_assignment_alias
 
 GRAPH_VERSION = "1.0.0"
 DIRECT_RULES = {
@@ -45,7 +46,7 @@ def _add_edge(edges, source, relation, target, refs, *, attributes=None, derivat
     edge["evidence_refs"].update(refs)
 
 
-def _assignment_edge(scenario: Scenario, report: dict, edges: dict, gaps: list[dict]) -> None:
+def _assignment_edge(session: Session, scenario: Scenario, report: dict, edges: dict, gaps: list[dict]) -> None:
     assignment = scenario.assignment or {}
     recipient, source_id, agent = (assignment.get(key) for key in ("recipient_id", "wazuh_source_id", "agent_id"))
     if not all(isinstance(value, str) and value.strip() for value in (recipient, source_id, agent)):
@@ -58,6 +59,8 @@ def _assignment_edge(scenario: Scenario, report: dict, edges: dict, gaps: list[d
         if any(ref["role"] == "referenced_url" for ref in event["entities"])
         for ref in event["entities"] if ref["role"] == "recipient"
     }
+    legacy_alias_target = resolve_assignment_alias(session, "wazuh", LEGACY_SCOPE, source_id)
+    registered_alias_cache: dict[str, object] = {}
     users = []
     hosts = []
     for entity in report["entities"]:
@@ -69,16 +72,26 @@ def _assignment_edge(scenario: Scenario, report: dict, edges: dict, gaps: list[d
             users.append(entity["entity_id"])
         if entity["entity_type"] == "host" and entity["native_id"] == agent and scope.get("source_type") == "wazuh":
             manager = scope.get("source_id")
-            # The frozen synthetic fixture names its registration src-<manager>.
-            alias = (
-                scenario.digest == "e2fe53d923b94012d94f84536a16ae730d741a66f2b81929eafc67b14ba8e600"
-                and manager == scope.get("source_instance_id") and source_id == f"src-{manager}"
-            )
             instance = scope.get("source_registration_id")
             declared_instance = assignment.get("source_instance_id")
-            explicit = instance and declared_instance == scope["source_instance_id"] and source_id == manager
-            if explicit or (not instance and declared_instance is None and (source_id == manager or alias)):
-                hosts.append(entity["entity_id"])
+            if instance:
+                scope_id = scope.get("scope_id")
+                if scope_id not in registered_alias_cache:
+                    registered_alias_cache[scope_id] = (
+                        resolve_assignment_alias(session, "wazuh", scope_id, source_id) if scope_id else None
+                    )
+                alias_target = registered_alias_cache[scope_id]
+                alias_match = alias_target is not None and str(alias_target.id) == scope["source_instance_id"]
+                if declared_instance == scope["source_instance_id"] and (source_id == manager or alias_match):
+                    hosts.append(entity["entity_id"])
+            elif declared_instance is None:
+                alias_match = (
+                    legacy_alias_target is not None
+                    and legacy_alias_target.producer_id == manager
+                    and legacy_alias_target.producer_instance == scope.get("source_instance_id")
+                )
+                if source_id == manager or alias_match:
+                    hosts.append(entity["entity_id"])
 
     if len(users) == len(hosts) == 1:
         _add_edge(edges, users[0], "assigned_to", hosts[0], (scenario.evidence_ref,))
@@ -117,7 +130,7 @@ def _event_edges(event: dict, destination: dict | None, scenario: Scenario | Non
             )
 
 
-def _build(report: dict, scenario: Scenario | None) -> dict:
+def _build(session: Session, report: dict, scenario: Scenario | None) -> dict:
     edges = {}
     gaps = [
         item for item in report["review"]
@@ -155,7 +168,7 @@ def _build(report: dict, scenario: Scenario | None) -> dict:
         gaps.append({"reason": "scenario_not_supplied"})
     else:
         evidence[scenario.evidence_ref] = {"kind": "scenario", **report["scenario"]}
-        _assignment_edge(scenario, report, edges, gaps)
+        _assignment_edge(session, scenario, report, edges, gaps)
         if not any(edge["type"] == "link_access_observed" for edge in edges.values()):
             gaps.append({"reason": "scenario_link_access_unobserved"})
 
@@ -200,7 +213,7 @@ def build_graph(
     report = resolve_entities(session, batch_ids, usable_scenario)
     if report is None:
         return None
-    graph = _build(report, usable_scenario)
+    graph = _build(session, report, usable_scenario)
     if scenario and usable_scenario is None:
         graph.update(case_id=scenario.case_id, scenario={
             "evidence_ref": scenario.evidence_ref, "sha256": scenario.digest,
