@@ -14,6 +14,7 @@ from sentinelflow.serialization import timestamp
 
 VERSION = "1.0.0"
 LEGACY_SCOPE = "local-legacy"
+SINGLE_ID_CONNECTORS = frozenset({"wazuh", "otrf_sysmon", "network_sensor"})
 PRODUCER_ALIAS_TYPE = "producer_identity"
 ASSIGNMENT_ALIAS_TYPE = "assignment_label"
 
@@ -113,12 +114,12 @@ def _reserve_alias(session, registration, instance, producer, producer_instance,
 
 def register_source(session, connector, scope, producer, producer_instance, *, actor, reason,
                     tenant=None, registration_id=None):
-    if connector not in {"wazuh", "psl", "otrf_sysmon"} or not scope.strip() or len(scope) > 128 or scope == LEGACY_SCOPE:
+    if connector not in (SINGLE_ID_CONNECTORS | {"psl"}) or not scope.strip() or len(scope) > 128 or scope == LEGACY_SCOPE:
         raise RejectedRow("invalid_source_scope", "A non-reserved scope and supported connector are required")
     if not actor.strip() or not reason.strip() or (tenant is not None and len(tenant) > 128):
         raise RejectedRow("invalid_source_registration", "Approval, reason and a valid tenant label are required")
-    if connector in {"wazuh", "otrf_sysmon"} and producer != producer_instance:
-        raise RejectedRow("invalid_source_identity", "Endpoint collectors declare their host/manager as producer and instance")
+    if connector in SINGLE_ID_CONNECTORS and producer != producer_instance:
+        raise RejectedRow("invalid_source_identity", "This connector requires the same producer and instance label")
     _lock_registry(session)
     if registration_id is None:
         registration = SourceRegistration(id=uuid4(), connector=connector, scope_id=scope, tenant=tenant,
@@ -208,6 +209,8 @@ def fingerprint_source(connector, payload, binding):
                                 "source_instance_id": binding["producer_instance"]}
     elif connector == "otrf_sysmon":
         normalized["Hostname"] = binding["producer_instance"]
+    elif connector == "network_sensor":
+        normalized["sensor_id"] = binding["producer_instance"]
     else:
         normalized["manager"] = {**payload["manager"], "name": binding["producer_instance"]}
     return normalized
@@ -224,7 +227,7 @@ def administer_source(session, instance_id, action, *, actor, reason, producer=N
     registration = session.get(SourceRegistration, instance.registration_id)
     if action == "alias":
         if (instance.status != "active" or registration.status != "active" or instance.legacy_key
-                or (registration.connector in {"wazuh", "otrf_sysmon"} and producer != producer_instance)):
+                or (registration.connector in SINGLE_ID_CONNECTORS and producer != producer_instance)):
             raise RejectedRow("invalid_source_alias", "Alias requires an active registered producer")
         alias, created = _reserve_alias(session, registration, instance, producer, producer_instance, actor)
         if created:

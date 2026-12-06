@@ -155,7 +155,7 @@ def _build(session: Session, report: dict, scenario: Scenario | None) -> dict:
         }
         _event_edges(event, destinations.get(event["event_id"]), scenario, edges, gaps)
 
-    if connectors != {"otrf_sysmon"}:
+    if "otrf_sysmon" not in connectors or connectors - {"otrf_sysmon", "network_sensor"}:
         for connector in ("psl", "wazuh"):
             if connector not in connectors:
                 gaps.append({"reason": "source_evidence_unavailable", "connector": connector})

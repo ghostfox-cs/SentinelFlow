@@ -101,6 +101,7 @@ def run_investigation(
     require_frozen_snapshot(snapshot)
     timeline = [details for _, details in timeline_rows(session, snapshot_id)]
     observations = verify_investigation_evidence(session, snapshot, timeline)
+    verified_payloads = observations.pop("verified_payloads")
     verifier = CitationVerifier.from_snapshot(snapshot, timeline, observations["evidence_integrity"])
     active_reasoner = reasoner or DeterministicRuleReasoner(fixed_order=fixed_order, use_graph=use_graph)
     guardrails = SecurityGuardrails(allowed_snapshot_id=snapshot_id, budget_limit=budget_limit)
@@ -153,6 +154,7 @@ def run_investigation(
         timeline=timeline,
         verifier=verifier,
         observations=observations,
+        verified_payloads=verified_payloads,
         extra_claims=extra_claims,
         use_graph=use_graph,
         use_competing_hypotheses=use_competing_hypotheses,

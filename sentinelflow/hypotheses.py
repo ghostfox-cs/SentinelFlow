@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -10,7 +11,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from sentinelflow.contracts import validate_event
 from sentinelflow.serialization import json_line
 
-RULESET_VERSION = "1.1.0"
+RULESET_VERSION = "1.2.0"
 SCHEMA_VERSION = "1.0.0"
 
 BLOCKING_GAP_REASONS = frozenset({
@@ -200,6 +201,51 @@ def _independent_sources(snapshot, refs):
     return len(origins) >= 2 and len(set().union(*origins.values())) >= 2
 
 
+def _endpoint_alert_chain(snapshot: dict, payloads: dict, verified_refs: frozenset[str]) -> set[str]:
+    """Match a registered detector to an unambiguous, independently observed endpoint flow."""
+    starts = defaultdict(list)
+    connections = defaultdict(list)
+    alerts = []
+    flow_fields = ("protocol", "source_ip", "source_port", "destination_ip", "destination_port")
+    for entry in snapshot["input_manifest"]["evidence_index"]:
+        ref = entry["evidence_ref"]
+        if ref not in verified_refs or ref not in payloads or entry["disposition"] != "accepted":
+            continue
+        origin = entry["origin"] or {}
+        source = origin.get("identity") or {}
+        connector = origin.get("connector")
+        if source.get("ownership") != "registered" or connector not in {"otrf_sysmon", "network_sensor"}:
+            continue
+        event = payloads[ref]
+        attrs = event["attributes"]
+        at = datetime.fromisoformat(event["time"]["event_time"])
+        scope = (source["scope_id"], source["tenant"])
+        if connector == "otrf_sysmon":
+            process = (source["instance_id"], attrs["agent_id"].casefold(), attrs["process_guid"])
+            if event["event_type"] == "process.created":
+                starts[process].append((at, ref))
+            elif event["event_type"] == "network.connection" and attrs.get("initiated") is not False:
+                flow = (scope, *(attrs[field] for field in flow_fields))
+                connections[flow].append((at, ref, process, attrs.get("initiated") is True))
+        elif event["event_type"] == "network.alert" and (attrs["verdict"], attrs["confidence"]) == ("malicious", "high"):
+            flow = (scope, *(attrs[field] for field in flow_fields))
+            alerts.append((flow, at, ref))
+
+    for flow, alert_at, alert_ref in sorted(alerts, key=lambda alert: (alert[1], alert[2])):
+        matches = [item for item in connections[flow] if abs(item[0] - alert_at) <= timedelta(seconds=5)]
+        if len(matches) != 1:
+            continue
+        connection_at, connection_ref, process, initiated = matches[0]
+        candidates = [
+            ref for at, ref in starts[process] if timedelta(0) <= connection_at - at <= timedelta(minutes=5)
+        ]
+        if initiated and len(candidates) == 1:
+            refs = {candidates[0], connection_ref, alert_ref}
+            if _independent_sources(snapshot, refs):
+                return refs
+    return set()
+
+
 def evaluate_hypotheses_and_sufficiency(
     *,
     run_id: UUID,
@@ -207,6 +253,7 @@ def evaluate_hypotheses_and_sufficiency(
     timeline: list[dict],
     verifier: CitationVerifier,
     observations: dict,
+    verified_payloads: dict,
     extra_claims: list[dict] | None = None,
     use_graph: bool = True,
     use_competing_hypotheses: bool = True,
@@ -473,8 +520,16 @@ def evaluate_hypotheses_and_sufficiency(
     if observations["canonical_failures"]:
         effective_blocking_gaps.append("canonical_payload_digest_mismatch")
     if is_endpoint_only_real:
-        key_facts_grounded = bool(suspicious_proc_refs)
-        corroboration_refs = set()  # The endpoint-only input has no cross-source entity linkage.
+        corroboration_refs = _endpoint_alert_chain(snapshot, verified_payloads, verifier.verified_refs)
+        key_facts_grounded = bool(suspicious_proc_refs or corroboration_refs)
+        if corroboration_refs:
+            add_claim(
+                "endpoint_compromise", "supporting", "derived",
+                "An independently observed high-confidence malicious network alert matches the outbound flow "
+                "of a process with a verified start on the endpoint.",
+                sorted(corroboration_refs),
+                {"method": "registered_endpoint_network_alert", "version": RULESET_VERSION},
+            )
     else:
         if not has_email_delivery:
             effective_blocking_gaps.append("smtp_acceptance_unobserved")
@@ -491,7 +546,11 @@ def evaluate_hypotheses_and_sufficiency(
             }
 
     independent_corroboration = _independent_sources(snapshot, corroboration_refs)
-    if key_facts_grounded and not independent_corroboration:
+    has_endpoint_alert = is_endpoint_only_real and any(
+        payload["event_type"] == "network.alert" and payload["attributes"]["verdict"] != "benign"
+        for payload in verified_payloads.values()
+    )
+    if (key_facts_grounded or has_endpoint_alert) and not independent_corroboration:
         effective_blocking_gaps.append("independent_corroboration_unobserved")
     effective_blocking_gaps = sorted(set(effective_blocking_gaps))
     source_coverage_complete = not effective_blocking_gaps

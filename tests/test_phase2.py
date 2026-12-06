@@ -29,6 +29,7 @@ from sentinelflow.packages import _package_digest, export_investigation_package,
 from sentinelflow.policy import SkillRequest
 from sentinelflow.reasoner import RecordedMockReasoner, run_investigation
 from sentinelflow.replay import REFERENCE_CASE
+from sentinelflow.source_registry import register_source
 
 REAL_SLICES = ROOT / "fixtures/benchmark/v0.2/real_slices"
 
@@ -146,6 +147,7 @@ def test_task23_real_otrf_sysmon_slices_ingest_and_investigate(sessions):
         assert attack_run["sufficiency"]["verdict"] == "needs_verification"
         assert attack_run["sufficiency"]["checklist"]["key_facts_grounded"]
         assert not attack_run["sufficiency"]["checklist"]["independent_corroboration"]
+        assert attack_run["sufficiency"]["blocking_gaps"] == ["independent_corroboration_unobserved"]
 
         benign_path = REAL_SLICES / "otrf_benign_background.jsonl"
         benign_batch = stage_import(session, "otrf_sysmon", benign_path.read_bytes().splitlines(keepends=True), benign_path.name)
@@ -153,6 +155,93 @@ def test_task23_real_otrf_sysmon_slices_ingest_and_investigate(sessions):
         benign_snap = build_graph(session, [UUID(benign_batch["batch_id"])])
         benign_run = run_investigation(session, UUID(benign_snap["snapshot_id"]))
         assert benign_run["sufficiency"]["verdict"] == "not_supported_by_current_evidence"
+
+
+@pytest.mark.parametrize("variant", [
+    "matched", "endpoint_only", "unregistered_sensor", "tenant_mismatch", "outside_window",
+    "other_flow", "low_confidence", "ambiguous_process", "missing_start", "inbound",
+])
+def test_registered_network_sensor_corroborates_only_a_scoped_endpoint_flow(sessions, variant):
+    host = "lab-host.example.invalid"
+    sensor = "lab-ids"
+    process = {
+        "Channel": "Microsoft-Windows-Sysmon/Operational",
+        "Hostname": host,
+        "Image": "lab-viewer.exe" if variant == "matched" else "powershell.exe",
+        "ProcessGuid": str(uuid4()),
+        "ProcessId": 4242,
+        "EventID": 1,
+        "RecordNumber": 1,
+        "UtcTime": "2026-12-05 10:00:00",
+    }
+    alert = {
+        "event_id": "alert-1",
+        "sensor_id": sensor,
+        "signature_id": "synthetic-malicious-traffic",
+        "confidence": "high",
+        "verdict": "malicious",
+        "occurred_at": "2026-12-05T10:00:04Z",
+        "protocol": "tcp",
+        "source_ip": "192.0.2.50",
+        "source_port": 49152,
+        "destination_ip": "198.51.100.20",
+        "destination_port": 443,
+    }
+    connection = dict(process, EventID=3, RecordNumber=2, UtcTime="2026-12-05 10:00:03",
+                      Initiated="false" if variant == "inbound" else "true", Protocol=alert["protocol"],
+                      SourceIp=alert["source_ip"], SourcePort=alert["source_port"],
+                      DestinationIp=alert["destination_ip"], DestinationPort=alert["destination_port"])
+    events = [process, connection] if variant != "missing_start" else [connection]
+    if variant == "ambiguous_process":
+        events.append(dict(connection, ProcessGuid=str(uuid4()), RecordNumber=3))
+    if variant == "other_flow":
+        alert["destination_port"] = 8443
+    if variant == "outside_window":
+        alert["occurred_at"] = "2026-12-05T10:00:09Z"
+    if variant == "low_confidence":
+        alert["confidence"] = "low"
+    with sessions.begin() as session:
+        approval = {"actor": "test", "reason": "synthetic scope test"}
+        endpoint = register_source(session, "otrf_sysmon", "lab", host, host, tenant="one", **approval)
+        endpoint_batch = stage_import(
+            session, "otrf_sysmon", [json.dumps(event).encode() for event in events], "endpoint.jsonl",
+            instance_id=UUID(endpoint["instance_id"]), scope="lab",
+        )
+        assert endpoint_batch["accepted"] == len(events)
+        batch_ids = [UUID(endpoint_batch["batch_id"])]
+        if variant != "endpoint_only":
+            if variant == "unregistered_sensor":
+                import_args = {}
+            else:
+                tenant = "two" if variant == "tenant_mismatch" else "one"
+                registered = register_source(session, "network_sensor", "lab", sensor, sensor,
+                                             tenant=tenant, **approval)
+                import_args = {"instance_id": UUID(registered["instance_id"]), "scope": "lab"}
+            alert_batch = stage_import(session, "network_sensor", [json.dumps(alert).encode()], "sensor.jsonl",
+                                       **import_args)
+            if variant == "unregistered_sensor":
+                assert alert_batch["rejected"] == 1
+            else:
+                assert alert_batch["accepted"] == 1
+                batch_ids.append(UUID(alert_batch["batch_id"]))
+        snap = build_graph(session, batch_ids)
+        run = run_investigation(session, UUID(snap["snapshot_id"]))
+        matched = variant == "matched"
+        assert run["sufficiency"]["checklist"]["independent_corroboration"] is matched
+        sufficiency = run["sufficiency"]
+        assert sufficiency["verdict"] == ("supported" if matched else "needs_verification"), sufficiency
+        assert ("independent_corroboration_unobserved" in sufficiency["blocking_gaps"]) is not matched
+        derived = [claim for claim in run["claims"]
+                   if (claim["derivation"] or {}).get("method") == "registered_endpoint_network_alert"]
+        if matched:
+            assert len(derived) == 1
+            assert set(derived[0]["evidence_refs"]) == {
+                f"{batch_ids[0]}:1", f"{batch_ids[0]}:2", f"{batch_ids[1]}:1",
+            }
+            package = export_investigation_package(session, UUID(snap["snapshot_id"]))
+            assert verify_investigation_package(package)["passed"]
+        else:
+            assert not derived
 
 
 def test_task24_benchmark_v02_and_h1_h3_ablations(postgres_url):

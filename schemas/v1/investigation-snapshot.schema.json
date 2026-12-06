@@ -137,7 +137,9 @@
                   "connector": {
                     "enum": [
                       "wazuh",
-                      "psl"
+                      "psl",
+                      "otrf_sysmon",
+                      "network_sensor"
                     ]
                   },
                   "source_bindings": {
@@ -171,6 +173,9 @@
                   "const": "1.0.0"
                 },
                 "psl": {
+                  "const": "1.0.0"
+                },
+                "network_sensor": {
                   "const": "1.0.0"
                 }
               },
