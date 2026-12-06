@@ -107,9 +107,10 @@ def main() -> int:
 
     admin = commands.add_parser("source-admin")
     admin.add_argument("instance", type=UUID)
-    admin.add_argument("action", choices=["alias", "pause", "resume", "retire"])
+    admin.add_argument("action", choices=["alias", "assignment-alias", "pause", "resume", "retire"])
     admin.add_argument("--producer")
     admin.add_argument("--producer-instance")
+    admin.add_argument("--assignment-label")
     for command in (register, admin):
         command.add_argument("--actor", required=True)
         command.add_argument("--reason", required=True)
@@ -141,7 +142,8 @@ def main() -> int:
                 elif args.command == "source-admin":
                     result = administer_source(session, args.instance, args.action, actor=args.actor,
                                                reason=args.reason, producer=args.producer,
-                                               producer_instance=args.producer_instance)
+                                               producer_instance=args.producer_instance,
+                                               assignment_label=args.assignment_label)
                 elif args.command == "evidence-lifecycle":
                     result = change_evidence(
                         session, args.ref, args.action, actor=args.actor, reason=args.reason,

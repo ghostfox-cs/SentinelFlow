@@ -115,7 +115,7 @@ The resolver keeps host and account identities scoped even when they share an ad
 | `link_access_observed` | Derived from the original PSL access record and matching scenario message and opaque link reference. The edge records the rule version and both evidence IDs. |
 | `assigned_to` | Explicit scenario assignment with a uniquely scoped recipient from the matched message and a unique Wazuh host |
 
-For the frozen synthetic case, the scenario's `src-<manager>` registration label can match the Wazuh manager identity when the source ID and instance agree. Competing exact and alias matches produce an assignment gap. The graph records unresolved scenario links, missing source coverage, unverified original rows and absent process or connection observations as gaps. Shared addresses, names and time proximity are review observations.
+For the frozen synthetic case, migration `0013` seeds an audited `assignment_label` alias (`src-wazuh-task02` -> `wazuh-task02` in `local-legacy`) inside `source_aliases`, so no scenario digest is hardcoded in graph logic. Competing exact and alias matches produce an assignment gap. The graph records unresolved scenario links, missing source coverage, unverified original rows and absent process or connection observations as gaps. Shared addresses, names and time proximity are review observations.
 
 Event evidence includes the canonical event ID, source basename, physical line and SHA-256. The scenario evidence includes the file name and digest, and the snapshot retains its original bytes for verified export. `show-graph` reads the saved assessment. Exporting original evidence rechecks the stored bytes against their digest.
 
@@ -281,12 +281,13 @@ event identity remain pending in their original batch.
 
 Use `source-register wazuh SCOPE MANAGER MANAGER --actor OPERATOR --reason APPROVAL`
 to register a manager. Use `source-admin INSTANCE alias --producer ALT --producer-instance ALT --actor OPERATOR --reason APPROVAL`
-to approve a Wazuh alias, and `source-admin INSTANCE pause|resume|retire --actor OPERATOR --reason APPROVAL`
+to approve a Wazuh producer alias, `source-admin INSTANCE assignment-alias --assignment-label LABEL --actor OPERATOR --reason APPROVAL`
+to approve a scenario assignment label alias, and `source-admin INSTANCE pause|resume|retire --actor OPERATOR --reason APPROVAL`
 for status changes. A retired instance and its reserved labels cannot be reused
 within that scope. Use `source-audit INSTANCE` for the registration history.
 For a registered import pass `ingest-wazuh FILE --source-instance INSTANCE --scope SCOPE`.
 Explicit scenario assignments to a registered host also require its registered
-`source_instance_id`, in addition to the manager and agent fields.
+`source_instance_id`, in addition to the manager (or an approved `assignment_label` alias) and agent fields.
 
 ## Investigation access and audit
 

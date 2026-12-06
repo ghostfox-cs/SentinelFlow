@@ -95,3 +95,43 @@ def test_alias_collision_wrong_scope_unknown_producer_and_retirement_fail_closed
         assert retired["records"][0]["error_code"] == "source_inactive"
         assert source_audit(session, first)["records"][-1]["action"] == "retire"
         assert session.scalar(select(func.count()).select_from(CanonicalEvent)) == 0
+
+
+def test_registered_assignment_alias_resolves_without_hardcoded_digest(sessions, tmp_path):
+    from sentinelflow.entities import read_scenario
+
+    psl_rows = Path("fixtures/contracts/cases/awareness-001/psl.jsonl").read_bytes().splitlines()
+    wazuh_rows = SOURCE.read_bytes().splitlines()
+    manager = json.loads(wazuh_rows[0])["manager"]["name"]
+    with sessions.begin() as session:
+        psl_batch = UUID(stage_import(session, "psl", psl_rows, "psl.jsonl")["batch_id"])
+        first = _register(session, "env-a", manager)
+        second = _register(session, "env-a", "other-manager")
+        wazuh_batch = UUID(stage_import(
+            session, "wazuh", wazuh_rows, "wazuh.jsonl",
+            instance_id=first, scope="env-a", allow_local=False,
+        )["batch_id"])
+        scenario_data = json.loads(Path("fixtures/contracts/cases/awareness-001/scenario.json").read_bytes())
+        scenario_data["case_id"] = "registered-alias-case"
+        scenario_data["assignment"] = {
+            "recipient_id": "participant-001",
+            "wazuh_source_id": "cmdb-host-group-a",
+            "agent_id": "001",
+            "source_instance_id": str(first),
+        }
+        scenario_path = tmp_path / "scenario.json"
+        scenario_path.write_text(json.dumps(scenario_data), encoding="utf-8")
+        scenario = read_scenario(scenario_path)
+
+        before = build_graph(session, [psl_batch, wazuh_batch], scenario)
+        assert "assigned_to" not in {edge["type"] for edge in before["edges"]}
+        assert "scenario_assignment_unresolved" in {gap["reason"] for gap in before["gaps"]}
+
+        administer_source(session, first, "assignment-alias", assignment_label="cmdb-host-group-a", **ACTOR)
+        with pytest.raises(RejectedRow, match="already reserved"):
+            administer_source(session, second, "assignment-alias", assignment_label="cmdb-host-group-a", **ACTOR)
+
+        after = build_graph(session, [psl_batch, wazuh_batch], scenario)
+        assert "assigned_to" in {edge["type"] for edge in after["edges"]}
+        assert "scenario_assignment_unresolved" not in {gap["reason"] for gap in after["gaps"]}
+        assert source_audit(session, first)["records"][-1]["action"] == "assignment_alias"
