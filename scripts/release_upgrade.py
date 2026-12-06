@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import func, select, table, text
 from sqlalchemy.engine import make_url
 
 from sentinelflow.database import make_engine
@@ -50,8 +50,8 @@ def _measure(url):
     try:
         with engine.connect() as connection:
             return {"migration": connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "counts": {table: connection.scalar(text(f"SELECT count(*) FROM {table}"))
-                               for table in COUNT_TABLES}}
+                    "counts": {name: connection.scalar(select(func.count()).select_from(table(name)))
+                               for name in COUNT_TABLES}}
     finally:
         engine.dispose()
 

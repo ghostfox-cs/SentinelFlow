@@ -3,6 +3,8 @@ name: Phase 1 Acceptance
 on:
   pull_request:
     branches: [main, 'phase-1/task*']
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -15,6 +17,7 @@ jobs:
     timeout-minutes: 25
     env:
       COMPOSE_PROJECT_NAME: sentinelflow-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+      SENTINELFLOW_HOST_PORT: '8000'
       SENTINELFLOW_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     services:
       postgres:
@@ -39,6 +42,7 @@ jobs:
         with:
           ref: refs/heads/main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check out the event's exact candidate
         run: |
@@ -56,6 +60,9 @@ jobs:
           fi
           mkdir -p acceptance-output
           git rev-parse HEAD > acceptance-output/revision.txt
+          jq -n --arg revision "$actual_revision" --arg event "$GITHUB_EVENT_NAME" \
+            --arg ref "$GITHUB_REF" --arg run_id "$GITHUB_RUN_ID" \
+            '{revision: $revision, event: $event, ref: $ref, run_id: $run_id}' > acceptance-output/release-context.json
           sha256sum requirements.txt fixtures/benchmark/v0.1/sha256.json \
             fixtures/benchmark/v0.1/findings-sha256.json fixtures/benchmark/v0.1.1/sha256.json \
             > acceptance-output/inputs-sha256.txt
@@ -133,6 +140,22 @@ jobs:
           docker image save "$app_id" | gzip -n > acceptance-output/sentinelflow-image.tar.gz
           docker version > acceptance-output/docker-version.txt
           docker compose version > acceptance-output/compose-version.txt
+
+      - name: Audit runtime dependencies and scan Python code
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p acceptance-output
+          python -m venv "$RUNNER_TEMP/sf-security"
+          security_python="$RUNNER_TEMP/sf-security/bin/python"
+          "$security_python" -m pip install pip-audit==2.10.1 bandit==1.9.4
+          audit_status=0
+          bandit_status=0
+          "$security_python" -m pip_audit --strict --no-deps --disable-pip -r requirements.txt \
+            -f json -o acceptance-output/dependency-audit.json || audit_status=$?
+          "$security_python" -m bandit -r sentinelflow scripts migrations -f json \
+            -o acceptance-output/static-analysis.json --severity-level high || bandit_status=$?
+          printf 'Dependency audit exit: %s\nStatic analysis exit: %s\n' "$audit_status" "$bandit_status"
+          test "$audit_status" -eq 0 && test "$bandit_status" -eq 0
 
       - name: Record logs and archive hashes
         if: always()

@@ -32,7 +32,7 @@ services:
     environment:
       SENTINELFLOW_DATABASE_URL: "${SENTINELFLOW_APP_DATABASE_URL:-postgresql+psycopg://sentinelflow:${SENTINELFLOW_DB_PASSWORD:-sentinelflow-local}@db:5432/sentinelflow}"
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${SENTINELFLOW_HOST_PORT:-8000}:8000"
     depends_on:
       migrate:
         condition: service_completed_successfully
