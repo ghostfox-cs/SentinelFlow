@@ -94,6 +94,7 @@ def verify_investigation_evidence(session: Session, snapshot: dict, timeline: li
     refs = (entries.keys() | {item["evidence_ref"] for item in timeline}
             | {item["evidence_ref"] for item in snapshot["evidence"]})
     outcomes = {}
+    conflict_pairs = {}
     for ref in sorted(refs):
         entry = entries.get(ref)
         if not entry or not entry["manifest_sha256"] or not entry["byte_sha256"]:
@@ -103,6 +104,13 @@ def verify_investigation_evidence(session: Session, snapshot: dict, timeline: li
             session, ref, expected_manifest=entry["manifest_sha256"], expected_bytes=entry["byte_sha256"],
         )
         outcomes[ref] = "verified" if raw is not None else (detail["reason"] if detail else "missing")
+        if raw is not None and entry["disposition"] == "conflict":
+            original_ref = detail.get("conflicts_with_ref")
+            original = entries.get(original_ref) if isinstance(original_ref, str) else None
+            if (original and original["disposition"] == "accepted" and original["event_id"]
+                    and original["event_id"] == entry["event_id"]
+                    and original["byte_sha256"] != entry["byte_sha256"]):
+                conflict_pairs[ref] = original_ref
 
     payloads = {}
     canonical_failures = []
@@ -123,6 +131,10 @@ def verify_investigation_evidence(session: Session, snapshot: dict, timeline: li
         "evidence_integrity": outcomes,
         "canonical_failures": canonical_failures,
         "verified_payloads": payloads,
+        "verified_conflict_pairs": tuple(
+            (original, conflict) for conflict, original in conflict_pairs.items()
+            if original in payloads
+        ),
         "security_signals": timeline_signals(payloads),
         "conflict_evidence_refs": sorted(ref for ref, item in entries.items() if item["disposition"] == "conflict"),
     }

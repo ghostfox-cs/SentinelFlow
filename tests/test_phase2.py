@@ -149,6 +149,13 @@ def test_task23_real_otrf_sysmon_slices_ingest_and_investigate(sessions):
         assert attack_run["sufficiency"]["checklist"]["key_facts_grounded"]
         assert not attack_run["sufficiency"]["checklist"]["independent_corroboration"]
         assert attack_run["sufficiency"]["blocking_gaps"] == ["independent_corroboration_unobserved"]
+        interpreter_claim = next(c for c in attack_run["claims"]
+                                 if (c["derivation"] or {}).get("method") == "process_command_heuristic")
+        assert interpreter_claim["claim_type"] == "contextual"
+        assert interpreter_claim["statement"] == "An interpreter heuristic matched the cited process metadata."
+        assert "gap:scenario_not_supplied" not in {
+            ref for claim in attack_run["claims"] for ref in claim["evidence_refs"]
+        }
 
         benign_path = REAL_SLICES / "otrf_benign_background.jsonl"
         benign_batch = stage_import(session, "otrf_sysmon", benign_path.read_bytes().splitlines(keepends=True), benign_path.name)
@@ -156,7 +163,51 @@ def test_task23_real_otrf_sysmon_slices_ingest_and_investigate(sessions):
         benign_snap = build_graph(session, [UUID(benign_batch["batch_id"])])
         benign_run = run_investigation(session, UUID(benign_snap["snapshot_id"]))
         assert benign_run["sufficiency"]["verdict"] == "not_supported_by_current_evidence"
+        heuristic_claims = [claim for claim in benign_run["claims"]
+                            if (claim["derivation"] or {}).get("method") == "process_command_heuristic"]
+        assert len(heuristic_claims) == 2
+        assert all(claim["claim_type"] == "contextual" and "no match" in claim["statement"]
+                   for claim in heuristic_claims)
+        assert "gap:scenario_not_supplied" not in {
+            ref for claim in benign_run["claims"] for ref in claim["evidence_refs"]
+        }
 
+
+
+def test_conflict_claim_requires_both_verified_rows_in_the_snapshot(sessions):
+    scenario = read_scenario(REFERENCE_CASE / "scenario.json")
+    with sessions.begin() as session:
+        psl = _import_ref(session, "psl")
+        original = json.loads((REFERENCE_CASE / "psl.jsonl").read_bytes().splitlines()[0])
+        original["emitted_at"] = "2026-12-05T10:00:59Z"
+        conflict = stage_import(session, "psl", [json.dumps(original).encode()], "conflicting-submission.jsonl")
+        assert conflict["conflict"] == 1
+        conflict_batch = UUID(conflict["batch_id"])
+        wz = _import_ref(session, "wazuh")
+        snapshot = build_graph(session, [psl, conflict_batch, wz], scenario)
+        full_id = UUID(snapshot["snapshot_id"])
+        full = run_investigation(session, full_id)
+        assert full["sufficiency"]["verdict"] == "needs_verification"
+        claim = next(claim for claim in full["claims"]
+                     if (claim["derivation"] or {}).get("method") == "verified_source_conflict_pair")
+        pair = {f"{psl}:1", f"{conflict_batch}:1"}
+        assert set(claim["evidence_refs"]) == pair
+
+        separate = build_graph(session, [conflict_batch, wz], scenario)
+        partial = run_investigation(session, UUID(separate["snapshot_id"]))
+        assert partial["sufficiency"]["verdict"] == "needs_verification"
+        assert not partial["sufficiency"]["checklist"]["no_unresolved_conflicts"]
+        assert not any((item["derivation"] or {}).get("method") == "verified_source_conflict_pair"
+                       for item in partial["claims"])
+
+    with sessions.begin() as session:
+        prior_row = session.get(SourceImportRow, (psl, 1))
+        prior_row.raw_bytes += b" "
+        damaged = run_investigation(session, full_id)
+        assert damaged["sufficiency"]["verdict"] == "needs_verification"
+        assert "live_source_integrity_unverified" in damaged["sufficiency"]["blocking_gaps"]
+        assert not any((item["derivation"] or {}).get("method") == "verified_source_conflict_pair"
+                       for item in damaged["claims"])
 
 @pytest.mark.parametrize("variant", [
     "matched", "endpoint_only", "unregistered_sensor", "tenant_mismatch", "outside_window",
