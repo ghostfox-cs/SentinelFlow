@@ -9,7 +9,9 @@ from uuid import UUID
 from sentinelflow.contracts import validate_event
 from sentinelflow.hypotheses import RULESET_VERSION
 from sentinelflow.packages import _verify_package, export_investigation_package
-from sentinelflow.policy import POLICY_VERSION, investigation_evidence_scope, timeline_signals
+from sentinelflow.policy import (
+    LEGACY_REPLAY_POLICY_VERSION, POLICY_VERSION, investigation_evidence_scope, timeline_signals,
+)
 from sentinelflow.reasoner import (
     DeterministicRuleReasoner, RecordedMockReasoner, SkillRequest, evaluate_investigation,
 )
@@ -129,7 +131,10 @@ def _replay_reasoner(selector: dict, reasoner_id: str):
         return RecordedMockReasoner(
             reasoner_id=reasoner_id,
             planned_requests=[
-                SkillRequest(**{**request, "snapshot_id": UUID(request["snapshot_id"])})
+                SkillRequest(**{
+                    **request,
+                    "snapshot_id": UUID(request["snapshot_id"]) if request["snapshot_id"] is not None else None,
+                })
                 for request in requests
             ],
             proposed_claims=claims,
@@ -172,7 +177,11 @@ def replay_investigation_bundle(
         if bundle["inputs_sha256"] != _inputs_digest(package["package_sha256"], inputs):
             raise ValueError("Replay inputs checksum does not match the linked package")
         versions = package["versions"]
-        if (versions["policy_version"], versions["ruleset_version"]) != (POLICY_VERSION, RULESET_VERSION):
+        policy_version = versions["policy_version"]
+        if (
+            policy_version not in (POLICY_VERSION, LEGACY_REPLAY_POLICY_VERSION)
+            or versions["ruleset_version"] != RULESET_VERSION
+        ):
             raise ValueError("Replay requires the policy and ruleset versions recorded in the package")
         options = {key: inputs[key] for key in RULE_OPTIONS}
         if any(type(value) is not bool for value in options.values()):
@@ -193,6 +202,7 @@ def replay_investigation_bundle(
             run_id=UUID(package["run_id"]), created_at=datetime.now(UTC),
             budget_limit=package["budget"]["limit"],
             active_reasoner=_replay_reasoner(inputs["selector"], versions["reasoner_id"]),
+            legacy_replay=policy_version == LEGACY_REPLAY_POLICY_VERSION,
             **options,
         )
         comparison = _comparison(package, run)
