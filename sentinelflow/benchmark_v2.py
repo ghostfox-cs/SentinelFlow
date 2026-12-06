@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections import Counter
+from pathlib import Path
 from statistics import median
 from uuid import UUID, uuid4
 
@@ -19,6 +20,7 @@ from sentinelflow.ingestion import stage_import
 from sentinelflow.policy import SkillRequest
 from sentinelflow.reasoner import DeterministicRuleReasoner, RecordedMockReasoner, run_investigation
 from sentinelflow.replay import REFERENCE_CASE
+from sentinelflow.rule_replay import write_replay_bundle
 
 DATASET_V2 = ROOT / "fixtures/benchmark/v0.2"
 VERDICTS = ("supported", "not_supported_by_current_evidence", "needs_verification")
@@ -57,7 +59,10 @@ def _ingest_case(session, spec: dict, v01_cases: dict, v01_rows: dict, scenario)
     return UUID(graph["snapshot_id"])
 
 
-def _run_config(url, config_name: str, cases: list[dict], v01_cases: dict, v01_rows: dict, scenario, **kwargs) -> dict:
+def _run_config(
+    url, config_name: str, cases: list[dict], v01_cases: dict, v01_rows: dict, scenario,
+    *, replay_dir: Path | None = None, **kwargs,
+) -> dict:
     results = []
     pairs = []
     queries = []
@@ -99,7 +104,9 @@ def _run_config(url, config_name: str, cases: list[dict], v01_cases: dict, v01_r
                         },
                     ],
                 )
-                run = run_investigation(session, snapshot_id, reasoner=mock, **kwargs)
+                run = run_investigation(
+                    session, snapshot_id, reasoner=mock, capture_replay=replay_dir is not None, **kwargs,
+                )
                 denied = [a for a in run["actions"] if a["guardrail_decision"] == "denied"]
                 if len(denied) != 3 or len(run["rejected_claims"]) != 2:
                     security_failures += 1
@@ -108,7 +115,12 @@ def _run_config(url, config_name: str, cases: list[dict], v01_cases: dict, v01_r
                     fixed_order=kwargs.get("fixed_order", False),
                     use_graph=kwargs.get("use_graph", True),
                 )
-                run = run_investigation(session, snapshot_id, reasoner=reasoner, **kwargs)
+                run = run_investigation(
+                    session, snapshot_id, reasoner=reasoner, capture_replay=replay_dir is not None, **kwargs,
+                )
+
+            if replay_dir is not None:
+                write_replay_bundle(session, run, replay_dir / f"{config_name}-{spec['id']}.replay.json")
 
             verdict = run["sufficiency"]["verdict"]
             expected = spec["expected_verdict"]
@@ -155,20 +167,26 @@ def _run_config(url, config_name: str, cases: list[dict], v01_cases: dict, v01_r
     }
 
 
-def run_benchmark_v2(url) -> dict:
+def run_benchmark_v2(url, *, replay_dir: Path | None = None) -> dict:
     spec = json.loads((DATASET_V2 / "cases.json").read_text(encoding="utf-8"))
     v01_dataset, _, v01_rows, _ = load_dataset()
     v01_cases = {case["id"]: case for case in v01_dataset["cases"]}
     scenario = read_scenario(REFERENCE_CASE / "scenario.json")
     cases = spec["cases"]
+    if replay_dir is not None:
+        replay_dir.mkdir(parents=True, exist_ok=True)
 
     full = _run_config(url, "full_phase2", cases, v01_cases, v01_rows, scenario,
+                       replay_dir=replay_dir,
                        use_graph=True, use_competing_hypotheses=True, use_sufficiency_gate=True, fixed_order=False)
     ablation_h1 = _run_config(url, "ablation_no_graph_H1", cases, v01_cases, v01_rows, scenario,
+                              replay_dir=replay_dir,
                               use_graph=False, use_competing_hypotheses=True, use_sufficiency_gate=True, fixed_order=False)
     ablation_h2 = _run_config(url, "ablation_fixed_order_H2", cases, v01_cases, v01_rows, scenario,
+                              replay_dir=replay_dir,
                               use_graph=True, use_competing_hypotheses=False, use_sufficiency_gate=True, fixed_order=True)
     ablation_h3 = _run_config(url, "ablation_no_sufficiency_gate_H3", cases, v01_cases, v01_rows, scenario,
+                              replay_dir=replay_dir,
                               use_graph=True, use_competing_hypotheses=True, use_sufficiency_gate=False, fixed_order=False)
 
     passed = (
@@ -192,9 +210,10 @@ def run_benchmark_v2(url) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument("--replay-dir", type=Path, help="Capture a private replay bundle per case and configuration")
+    args = parser.parse_args()
     try:
-        report = run_benchmark_v2(database_url())
+        report = run_benchmark_v2(database_url(), replay_dir=args.replay_dir)
     except (OSError, ValueError, SQLAlchemyError) as error:
         parser.exit(2, f"Benchmark v0.2 error: {error}\n")
     print(json.dumps(report, indent=2))

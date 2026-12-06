@@ -15,11 +15,12 @@ from sentinelflow.graph import build_graph
 from sentinelflow.ingestion import stage_import
 from sentinelflow.packages import export_investigation_package, verify_investigation_package
 from sentinelflow.reasoner import run_investigation
+from sentinelflow.rule_replay import write_replay_bundle
 from sentinelflow.serialization import json_line
 from sentinelflow.source_registry import register_source
 
 
-def replay_case(session, path: Path, expected: dict, output: Path) -> dict:
+def replay_case(session, path: Path, expected: dict, output: Path, *, capture_replay: bool = False) -> dict:
     raw = path.read_bytes()
     if len(raw) != expected["bytes"] or sha256(raw).hexdigest() != expected["sha256"]:
         raise ValueError(f"Slice integrity mismatch: {path.name}")
@@ -55,7 +56,7 @@ def replay_case(session, path: Path, expected: dict, output: Path) -> dict:
 
     snapshot = build_graph(session, batch_ids)
     snapshot_id = UUID(snapshot["snapshot_id"])
-    run = run_investigation(session, snapshot_id)
+    run = run_investigation(session, snapshot_id, capture_replay=capture_replay)
     package = export_investigation_package(session, snapshot_id)
     verification = verify_investigation_package(package, expected_snapshot_sha256=snapshot["snapshot_sha256"])
     if not verification["passed"] or any(
@@ -68,6 +69,8 @@ def replay_case(session, path: Path, expected: dict, output: Path) -> dict:
 
     output.mkdir(parents=True, exist_ok=True)
     (output / f"{path.stem}.package.json").write_bytes(json_line(package))
+    if capture_replay:
+        write_replay_bundle(session, run, output / f"{path.stem}.replay.json")
     result = {
         "slice": path.name,
         "snapshot_id": str(snapshot_id),
@@ -98,12 +101,13 @@ def replay_case(session, path: Path, expected: dict, output: Path) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--capture-replay", action="store_true", help="Capture private offline rule replay bundles")
     args = parser.parse_args()
     manifest = json.loads((FIXTURES / "manifest.json").read_bytes())
     results = []
     for name, expected in manifest["slices"].items():
         with _case_sessions(database_url()) as sessions, sessions.begin() as session:
-            results.append(replay_case(session, FIXTURES / name, expected, args.out))
+            results.append(replay_case(session, FIXTURES / name, expected, args.out, capture_replay=args.capture_replay))
     (args.out / "report.json").write_bytes(json_line({"cases": results}))
     print(json.dumps({"cases": results}, indent=2))
 

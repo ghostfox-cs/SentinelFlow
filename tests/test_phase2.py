@@ -30,6 +30,7 @@ from sentinelflow.packages import _package_digest, export_investigation_package,
 from sentinelflow.policy import SkillRequest
 from sentinelflow.reasoner import RecordedMockReasoner, run_investigation
 from sentinelflow.replay import REFERENCE_CASE
+from sentinelflow.rule_replay import _inputs_digest, replay_investigation_bundle
 from sentinelflow.source_registry import register_source
 
 REAL_SLICES = ROOT / "fixtures/benchmark/v0.2/real_slices"
@@ -296,8 +297,8 @@ def test_registered_network_sensor_corroborates_only_a_scoped_endpoint_flow(sess
             assert not derived
 
 
-def test_task24_benchmark_v02_and_h1_h3_ablations(postgres_url):
-    report = run_benchmark_v2(postgres_url)
+def test_task24_benchmark_v02_and_h1_h3_ablations(postgres_url, tmp_path):
+    report = run_benchmark_v2(postgres_url, replay_dir=tmp_path)
     assert report["passed"] is False
     cases = {case["case_id"]: case for case in report["full"]["cases"]}
     for case_id in ("real_otrf_attack_scranton", "real_otrf_attack_powershell", "phish_confirmed_compromise"):
@@ -310,6 +311,18 @@ def test_task24_benchmark_v02_and_h1_h3_ablations(postgres_url):
     assert report["full"]["median_queries"] < report["ablations"]["H2_fixed_order"]["median_queries"]
     # H3: removing sufficiency gate increases improper closure rate on missing-telemetry cases
     assert report["ablations"]["H3_no_sufficiency_gate"]["improper_closure_rate"] > report["full"]["improper_closure_rate"]
+    bundles = list(tmp_path.glob("*.replay.json"))
+    assert len(bundles) == 48
+    for path in bundles:
+        ungated = path.name.startswith("ablation_no_sufficiency_gate_H3-")
+        bundle = json.loads(path.read_bytes())
+        replayed = replay_investigation_bundle(bundle, allow_ungated=ungated)
+        assert replayed["passed"], (path.name, replayed)
+        assert replayed["sufficiency_gate_enabled"] is not ungated
+    bundle = json.loads((tmp_path / "ablation_no_sufficiency_gate_H3-real_otrf_attack_scranton.replay.json").read_bytes())
+    with pytest.raises(ValueError, match="explicit opt-in"):
+        replay_investigation_bundle(bundle)
+    assert not verify_investigation_package(bundle["package"])["passed"]
 
 
 def test_task25_package_api_routes_and_one_command_demo(postgres_url, tmp_path):
@@ -393,6 +406,44 @@ def test_demo_repeat_reuses_frozen_inputs_even_with_concurrent_calls(sessions):
     with sessions() as session:
         count = session.scalar(select(func.count()).select_from(SourceImportBatch))
     assert count == 2
+
+
+def test_replay_bundle_reruns_rules_offline_and_rejects_changed_inputs(sessions, postgres_url, tmp_path):
+    with sessions.begin() as session:
+        demo = run_demo(session)
+    bundle_path = tmp_path / "demo.replay.json"
+    capture = subprocess.run(
+        [sys.executable, "-m", "sentinelflow.cli", "investigate", demo["snapshot_id"],
+         "--replay-bundle-out", str(bundle_path)],
+        env={**os.environ, "SENTINELFLOW_DATABASE_URL": postgres_url.render_as_string(hide_password=False)},
+        capture_output=True, text=True, check=True,
+    )
+    assert "replay_inputs" not in json.loads(capture.stdout)
+    offline = subprocess.run(
+        [sys.executable, "-m", "sentinelflow.cli", "replay-package", str(bundle_path),
+         "--expected-snapshot-sha256", demo["snapshot_sha256"]],
+        env={**os.environ, "SENTINELFLOW_DATABASE_URL": "invalid-no-database"},
+        capture_output=True, text=True, check=True,
+    )
+    result = json.loads(offline.stdout)
+    assert result["passed"] and all(result["comparison"].values())
+    assert result["verdict"] == "supported"
+
+    bundle = json.loads(bundle_path.read_bytes())
+    altered = deepcopy(bundle)
+    altered["inputs"]["use_competing_hypotheses"] = False
+    with pytest.raises(ValueError, match="checksum"):
+        replay_investigation_bundle(altered)
+    altered["inputs_sha256"] = _inputs_digest(altered["package"]["package_sha256"], altered["inputs"])
+    result = replay_investigation_bundle(altered)
+    assert not result["passed"] and not result["comparison"]["hypotheses"]
+
+    altered = deepcopy(bundle)
+    event = next(iter(altered["inputs"]["verified_payloads"].values()))
+    event["time"]["event_time"] = "2000-01-01T00:00:00Z"
+    altered["inputs_sha256"] = _inputs_digest(altered["package"]["package_sha256"], altered["inputs"])
+    with pytest.raises(ValueError, match="frozen digest"):
+        replay_investigation_bundle(altered)
 
 
 @pytest.mark.parametrize(("smtp_changes", "gap"), [
