@@ -87,8 +87,9 @@ def build_snapshot_inputs(session: Session, graph, batch_ids, previous, resolved
         if any(binding.get("status") == "pending" for binding in batch.source_bindings or []):
             graph["review"].append({"reason": "historical_source_identity_pending", "batch_id": str(batch.id)})
     parser_versions = {"psl": "1.0.0", "wazuh": "1.0.0"}
-    if any(batch.connector == "network_sensor" for batch in batches):
-        parser_versions["network_sensor"] = "1.0.0"
+    for connector in ("network_sensor", "botsv3"):
+        if any(batch.connector == connector for batch in batches):
+            parser_versions[connector] = "1.0.0"
     manifest = {
         "batches": [{"batch_id": str(batch.id), "connector": batch.connector,
                      "source_bindings": batch.source_bindings} for batch in batches],

@@ -8,6 +8,7 @@ from ipaddress import ip_address
 from ntpath import basename
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from sentinelflow.botsv3 import normalize_botsv3
 from sentinelflow.connectors import RejectedRow, SourceIdentity
 from sentinelflow.contracts import ContractError, validate_event
 from sentinelflow.serialization import timestamp
@@ -169,6 +170,7 @@ def normalize_event(
     connector: str, record: dict, identity: SourceIdentity, event_id: UUID,
     batch_id: UUID, line_number: int, raw: bytes, collected_at: datetime,
 ) -> dict:
+    warnings = []
     if connector == "psl":
         fields, occurred_at = _psl(record)
         source = {**record["source"], "source_name": "Phishing Simulation Lab"}
@@ -178,6 +180,15 @@ def normalize_event(
             "source_id": identity.instance_id,
             "source_type": "sysmon",
             "source_name": f"OTRF Sysmon ({identity.instance_id})",
+            "source_instance_id": identity.instance_id,
+        }
+    elif connector == "botsv3":
+        fields, warnings = normalize_botsv3(record)
+        occurred_at = _utc(record["occurred_at"])
+        source = {
+            "source_id": identity.instance_id,
+            "source_type": "siem" if fields["event_category"] == "email" else "endpoint_agent",
+            "source_name": "Splunk BOTS v3",
             "source_instance_id": identity.instance_id,
         }
     elif connector == "network_sensor":
@@ -205,7 +216,7 @@ def normalize_event(
         "source": {
             **source,
             "source_event_id": identity.event_id,
-            "source_event_id_quality": "source_reported",
+            "source_event_id_quality": "collector_generated" if connector == "botsv3" else "source_reported",
         },
         "time": {
             "event_time": occurred_at,
@@ -217,7 +228,7 @@ def normalize_event(
             "normalizer_name": f"sentinelflow-{connector}",
             "normalizer_version": "1.0.0",
             "normalization_status": "complete",
-            "warnings": [],
+            "warnings": warnings,
         },
         "raw_event": {
             "raw_event_id": raw_id,

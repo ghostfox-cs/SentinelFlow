@@ -176,6 +176,29 @@ def _otrf_sysmon_observations(
     return observations
 
 
+def _botsv3_observations(attributes: dict, scope: dict[str, str]) -> list[Observation]:
+    if "message_id" in attributes:
+        # Message-ID supports a scoped correlation across mail sources, without asserting sender authenticity.
+        mail_scope = (
+            {"source_type": "botsv3_mail", "scope_id": scope["scope_id"], "tenant_id": scope["tenant_id"]}
+            if "scope_id" in scope and "tenant_id" in scope else scope
+        )
+        message = Observation("email", attributes["message_id"], mail_scope, "message")
+        if "recipient_id" in attributes:
+            return [message, Observation("user", attributes["recipient_id"], scope, "recipient")]
+        return [message, Observation("observer", scope["source_id"], scope, "observer")]
+    host_scope = {**scope, "host_id": attributes["host_id"]}
+    observations = [
+        Observation("host", attributes["host_id"], scope, "observer"),
+        Observation("process", attributes["process_id"], host_scope, "process"),
+    ]
+    if "file_id" in attributes:
+        observations.append(Observation("file", attributes["file_id"], host_scope, "file"))
+    if "peer_id" in attributes:
+        observations.append(Observation("network_peer", attributes["peer_id"], host_scope, "peer"))
+    return observations
+
+
 def _reference(
     observation: Observation, event_id: str, evidence_refs: list[str], entities: dict[str, dict],
 ) -> dict:
@@ -298,6 +321,14 @@ def resolve_entities(
                 observations = _psl_observations(attributes, scope)
             elif batch.connector == "otrf_sysmon":
                 observations = _otrf_sysmon_observations(attributes, scope, raw, event_id, review)
+            elif batch.connector == "botsv3":
+                observations = _botsv3_observations(attributes, scope)
+                if "producer_and_splunk_times_differ_over_300s" in payload["normalization"]["warnings"]:
+                    review.append({
+                        "reason": "botsv3_timestamp_discrepancy",
+                        "event_ids": [event_id],
+                        "evidence_refs": [event["source_evidence"]["evidence_ref"]],
+                    })
             elif batch.connector == "network_sensor":
                 observations = [
                     Observation("ip", attributes[f"{side}_ip"], scope, side,

@@ -1,0 +1,27 @@
+{
+  "source": "https://github.com/splunk/botsv3",
+  "archive_url": "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz",
+  "archive_md5": "d7ccca99a01cff070dff3c139cdc10eb",
+  "archive_sha256": "734b7af174347a1c0bda8bec4ed5d2e073c6075d98ff07cafac55c75b5153df1",
+  "license": "CC0-1.0",
+  "projection_version": 1,
+  "bucket": "db_1534762138_1534758300_302",
+  "cases": {
+    "birthday-link": [
+      "7eee23d922308552da5507756a436f3ddf4f881ffa54dc1501f2056a170c5b74",
+      "4fd0589d08b8a45eb4e3ec30f0be9fa4e3f28eec1a5ec1f34c449f1cca2ade83",
+      "8dfadd95953f5c58902f5b7ed05b54eeebae1b788b0a614dda343027c2fd4050",
+      "bcc76d2b04febac0429f202d118cface3d0c0bff8c76bdcfdd5cd5ad3c0e0eb5",
+      "4f2a0983b36e7ff2b3b6d97da5b1cc347f40f4f3ce34a761a71fc6636648535a",
+      "911cf633c14a30ceffba1fce578244daad209680a480237048831d64d69e9a0a",
+      "01cc307550fdbaa10b3027c380b50b1a1a5db6b78ce331e5e14e2a64661ab8a2",
+      "a0f28ada7e9e57c5d5ce4e42420447357098076cd57e8f47e10eeb33739f050f"
+    ],
+    "financial-plan": [
+      "4fa7bad97e5158796c55a4a0cc84acbd94475d8d1c233b9d7857eb4ba3269063",
+      "f16c749e20dd08e09b50a62c7fdc61f802585eb81986f075dc038543d4614285",
+      "d9f2d8a8e7f8843cec4a6816d1c0646ba39d1415c4a49656f5ce67709a24d226",
+      "eef213692cc1c6edd19cf99e367a00fbf79908e06a9790ff1fff8b8688383d35"
+    ]
+  }
+}

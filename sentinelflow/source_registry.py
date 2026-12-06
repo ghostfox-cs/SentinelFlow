@@ -14,7 +14,7 @@ from sentinelflow.serialization import timestamp
 
 VERSION = "1.0.0"
 LEGACY_SCOPE = "local-legacy"
-SINGLE_ID_CONNECTORS = frozenset({"wazuh", "otrf_sysmon", "network_sensor"})
+SINGLE_ID_CONNECTORS = frozenset({"wazuh", "otrf_sysmon", "network_sensor", "botsv3"})
 PRODUCER_ALIAS_TYPE = "producer_identity"
 ASSIGNMENT_ALIAS_TYPE = "assignment_label"
 
@@ -209,6 +209,8 @@ def fingerprint_source(connector, payload, binding):
                                 "source_instance_id": binding["producer_instance"]}
     elif connector == "otrf_sysmon":
         normalized["Hostname"] = binding["producer_instance"]
+    elif connector == "botsv3":
+        normalized["producer_id"] = binding["producer_instance"]
     elif connector == "network_sensor":
         normalized["sensor_id"] = binding["producer_instance"]
     else:

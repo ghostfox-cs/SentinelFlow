@@ -24,6 +24,10 @@ DIRECT_RULES = {
     "email.delivery_accepted": ("message", "smtp_accepted_for", "recipient"),
     "email.delivery_rejected": ("message", "smtp_rejected_for", "recipient"),
     "email.reported": ("recipient", "reported", "message"),
+    "email.smtp_transaction_observed": ("observer", "smtp_transaction_observed_for", "message"),
+    "email.trace_observed": ("message", "mail_trace_observed_for", "recipient"),
+    "file.created": ("process", "file_creation_observed", "file"),
+    "network.flow_observed": ("process", "recorded_flow_to", "peer"),
     "process.created": ("observer", "started_process", "process"),
 }
 
@@ -155,7 +159,10 @@ def _build(session: Session, report: dict, scenario: Scenario | None) -> dict:
         }
         _event_edges(event, destinations.get(event["event_id"]), scenario, edges, gaps)
 
-    if "otrf_sysmon" not in connectors or connectors - {"otrf_sysmon", "network_sensor"}:
+    botsv3_only = connectors == {"botsv3"}
+    if botsv3_only:
+        gaps.append({"reason": "botsv3_mail_endpoint_attribution_unverified"})
+    elif "otrf_sysmon" not in connectors or connectors - {"otrf_sysmon", "network_sensor"}:
         for connector in ("psl", "wazuh"):
             if connector not in connectors:
                 gaps.append({"reason": "source_evidence_unavailable", "connector": connector})
@@ -164,11 +171,13 @@ def _build(session: Session, report: dict, scenario: Scenario | None) -> dict:
     connected = {edge["from"] for edge in edges.values() if edge["type"] == "network_connection_observed"}
     for process in sorted(connected - started):
         gaps.append({"reason": "process_creation_unobserved", "entity_id": process})
-    for process in sorted(started - connected):
-        gaps.append({"reason": "network_connection_unobserved", "entity_id": process})
+    if not botsv3_only:
+        for process in sorted(started - connected):
+            gaps.append({"reason": "network_connection_unobserved", "entity_id": process})
 
     if scenario is None:
-        gaps.append({"reason": "scenario_not_supplied"})
+        if not botsv3_only:
+            gaps.append({"reason": "scenario_not_supplied"})
     else:
         evidence[scenario.evidence_ref] = {"kind": "scenario", **report["scenario"]}
         _assignment_edge(session, scenario, report, edges, gaps)
