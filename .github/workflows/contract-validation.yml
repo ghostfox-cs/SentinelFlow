@@ -25,14 +25,26 @@ jobs:
   validate-contracts:
     name: Validate JSON Schema contracts and fixtures
     runs-on: ubuntu-latest
+    env:
+      SENTINELFLOW_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Configure Git object format for this repository
         run: git config --global init.defaultObjectFormat sha256
 
-      - name: Check out repository
+      - name: Fetch repository history
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the event's exact candidate
+        run: |
+          if ! git cat-file -e "${SENTINELFLOW_REVISION}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SENTINELFLOW_REVISION"
+          fi
+          git checkout --detach "$SENTINELFLOW_REVISION"
+          test "$(git rev-parse HEAD)" = "$SENTINELFLOW_REVISION"
 
       - name: Set up Python
         uses: actions/setup-python@v5
