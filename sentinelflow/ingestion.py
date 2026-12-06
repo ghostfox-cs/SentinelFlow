@@ -13,14 +13,16 @@ from uuid import UUID, uuid4
 from sqlalchemy import Text, cast, insert, select, text
 from sqlalchemy.orm import Session
 
-from sentinelflow.connectors import RejectedRow, SourceIdentity, validate_psl, validate_wazuh
+from sentinelflow.connectors import (
+    RejectedRow, SourceIdentity, validate_otrf_sysmon, validate_psl, validate_wazuh,
+)
 from sentinelflow.evidence import require_canonical_integrity, stage_source_evidence
 from sentinelflow.models import CanonicalEvent, SourceImportBatch, SourceImportRow
 from sentinelflow.normalization import normalize_event, source_event_uuid
 from sentinelflow.serialization import canonical_payload_digest, json_line, source_line_bytes, timestamp
 from sentinelflow.source_registry import fingerprint_source, lock_import_registry, observed_source, resolve_source
 
-CONNECTORS = {"psl": validate_psl, "wazuh": validate_wazuh}
+CONNECTORS = {"psl": validate_psl, "wazuh": validate_wazuh, "otrf_sysmon": validate_otrf_sysmon}
 INSERT_CHUNK = 500
 
 

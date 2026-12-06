@@ -3,3 +3,6 @@ fixtures/contracts/cases/awareness-001/*.jsonl text eol=lf
 fixtures/benchmark/v0.1/*.json text eol=lf
 fixtures/benchmark/v0.1.1/*.json text eol=lf
 fixtures/benchmark/v0.1.1/*.jsonl text eol=lf
+fixtures/benchmark/v0.2/*.json text eol=lf
+fixtures/benchmark/v0.2/real_slices/*.json text eol=lf
+fixtures/benchmark/v0.2/real_slices/*.jsonl text eol=lf

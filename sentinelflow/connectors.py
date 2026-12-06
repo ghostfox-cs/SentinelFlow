@@ -130,3 +130,34 @@ def validate_wazuh(record: dict) -> SourceIdentity:
             _check_ip(record, f"{eventdata}.{side}Ip")
             _check_uint(record, f"{eventdata}.{side}Port", 65535)
     return SourceIdentity(event_id, manager, event_type)
+
+
+def validate_otrf_sysmon(record: dict) -> SourceIdentity:
+    """Validate real-world OTRF/Mordor Windows Sysmon JSON records (Event IDs 1 and 3)."""
+    if _field(record, "Channel") != SYSMON_CHANNEL:
+        raise RejectedRow("unsupported_otrf_event", "Expected the Sysmon Operational channel")
+    native_type = _field(record, "EventID")
+    event_type = str(native_type)
+    if type(native_type) not in (int, str) or event_type not in {"1", "3"}:
+        raise RejectedRow("unsupported_otrf_event", "Supported Sysmon event IDs are 1 and 3")
+
+    hostname = _text(record, "Hostname", 256)
+    _check_uint(record, "RecordNumber", 2**63 - 1)
+    record_number = str(record["RecordNumber"]).strip()
+    event_id = f"{hostname}:{record_number}"
+    _check_time(record, "UtcTime", SYSMON_UTC, "a Sysmon UTC date-time")
+    guid = _text(record, "ProcessGuid")
+    if guid.startswith("{") and guid.endswith("}"):
+        guid = guid[1:-1]
+    if not PROCESS_GUID.fullmatch(guid) or UUID(guid).int == 0:
+        raise _invalid("ProcessGuid", "a non-zero process UUID")
+    _check_uint(record, "ProcessId", 2**32 - 1)
+    _text(record, "Image")
+
+    if event_type == "3":
+        if _text(record, "Protocol").lower() not in {"tcp", "udp"}:
+            raise _invalid("Protocol", "TCP or UDP")
+        for side in ("Source", "Destination"):
+            _check_ip(record, f"{side}Ip")
+            _check_uint(record, f"{side}Port", 65535)
+    return SourceIdentity(event_id, hostname, event_type)

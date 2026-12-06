@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0.0",
+  "slicer_version": "1.1.0",
+  "source_archive": "apt29_evals_day1_manual.zip",
+  "source_archive_sha256": "a13885262a48c3d21f0a1ae61983194410743c0be474354210dd0158b3ec9cce",
+  "slices": {
+    "otrf_attack_scranton.jsonl": {
+      "rows": 6,
+      "bytes": 2062,
+      "sha256": "9ce89413b146107fa34d78ab49508ebc82bd812ed0d791a377bd86cd52c8faf7"
+    },
+    "otrf_attack_powershell.jsonl": {
+      "rows": 6,
+      "bytes": 1618,
+      "sha256": "414bc1151b6f27c959d8e5c33f90bbe210600e76c748d12212863701324e19a2"
+    },
+    "otrf_benign_dns.jsonl": {
+      "rows": 6,
+      "bytes": 2439,
+      "sha256": "7c06629bb75a66836787a13624e9489239005fc3da063b945314c4277728fbbc"
+    },
+    "otrf_benign_background.jsonl": {
+      "rows": 6,
+      "bytes": 1608,
+      "sha256": "b6079975d7b063d0ed395fa6edfa491aadfe3400a1255145e15769f064a64cfa"
+    }
+  },
+  "projection": "sysmon-metadata-v1"
+}

@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SentinelFlow sufficiency decision 1.0.0",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "run_id",
+    "snapshot_id",
+    "verdict",
+    "target_hypothesis_kind",
+    "observed_scope",
+    "checklist",
+    "blocking_gaps",
+    "recommended_evidence",
+    "supporting_claim_ids",
+    "refuting_claim_ids"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "snapshot_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "verdict": {
+      "enum": [
+        "supported",
+        "not_supported_by_current_evidence",
+        "needs_verification"
+      ]
+    },
+    "target_hypothesis_kind": {
+      "enum": [
+        "endpoint_compromise",
+        "account_compromise"
+      ]
+    },
+    "observed_scope": {
+      "type": "object",
+      "required": [
+        "connectors_present",
+        "connectors_missing",
+        "event_count"
+      ],
+      "properties": {
+        "connectors_present": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "connectors_missing": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "event_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "earliest_utc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "latest_utc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "checklist": {
+      "type": "object",
+      "required": [
+        "key_facts_grounded",
+        "source_coverage_complete",
+        "independent_corroboration",
+        "no_unresolved_conflicts"
+      ],
+      "properties": {
+        "key_facts_grounded": {
+          "type": "boolean"
+        },
+        "source_coverage_complete": {
+          "type": "boolean"
+        },
+        "independent_corroboration": {
+          "type": "boolean"
+        },
+        "no_unresolved_conflicts": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "blocking_gaps": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "recommended_evidence": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "supporting_claim_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "uniqueItems": true
+    },
+    "refuting_claim_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "uniqueItems": true
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "verdict": {
+            "const": "supported"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "blocking_gaps": {
+            "maxItems": 0
+          },
+          "supporting_claim_ids": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "verdict": {
+            "const": "needs_verification"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "recommended_evidence": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0.0",
+  "run_id": "22222222-2222-4222-8222-222222222222",
+  "snapshot_id": "33333333-3333-4333-8333-333333333333",
+  "verdict": "needs_verification",
+  "target_hypothesis_kind": "endpoint_compromise",
+  "observed_scope": {
+    "connectors_present": ["psl"],
+    "connectors_missing": ["wazuh"],
+    "event_count": 3,
+    "earliest_utc": "2026-12-05T10:00:00Z",
+    "latest_utc": "2026-12-05T10:00:30Z"
+  },
+  "checklist": {
+    "key_facts_grounded": true,
+    "source_coverage_complete": false,
+    "independent_corroboration": false,
+    "no_unresolved_conflicts": true
+  },
+  "blocking_gaps": ["source_evidence_unavailable"],
+  "recommended_evidence": ["collect wazuh/sysmon telemetry for target host"],
+  "supporting_claim_ids": [],
+  "refuting_claim_ids": []
+}

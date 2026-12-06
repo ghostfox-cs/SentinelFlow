@@ -226,7 +226,7 @@ class EvidenceAudit(Base):
 class SourceRegistration(Base):
     __tablename__ = "source_registrations"
     __table_args__ = (
-        CheckConstraint("connector IN ('psl', 'wazuh')", name="ck_registry_connector"),
+        CheckConstraint("connector IN ('psl', 'wazuh', 'otrf_sysmon')", name="ck_registry_connector"),
         CheckConstraint("status IN ('active','paused')", name="ck_registry_status"),
     )
 
@@ -289,3 +289,66 @@ class InvestigationAudit(Base):
     evidence_ref: Mapped[str | None] = mapped_column(String(256))
     status_code: Mapped[int]
     result: Mapped[str] = mapped_column(String(64))
+
+
+class InvestigationRun(Base):
+    __tablename__ = "investigation_runs"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    snapshot_id: Mapped[UUID] = mapped_column(ForeignKey("graph_snapshots.id"), index=True)
+    case_id: Mapped[str | None] = mapped_column(Text)
+    policy_version: Mapped[str] = mapped_column(String(32))
+    ruleset_version: Mapped[str] = mapped_column(String(32))
+    reasoner_id: Mapped[str] = mapped_column(String(64))
+    budget_limit: Mapped[int]
+    budget_used: Mapped[int]
+    status: Mapped[str] = mapped_column(String(24))
+    sufficiency: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Hypothesis(Base):
+    __tablename__ = "hypotheses"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("investigation_runs.id", ondelete="CASCADE"), index=True)
+    snapshot_id: Mapped[UUID] = mapped_column(ForeignKey("graph_snapshots.id"))
+    kind: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(24))
+    revision: Mapped[int]
+    summary: Mapped[str] = mapped_column(Text)
+    details: Mapped[dict] = mapped_column(JSONB)
+
+
+class Claim(Base):
+    __tablename__ = "claims"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("investigation_runs.id", ondelete="CASCADE"), index=True)
+    snapshot_id: Mapped[UUID] = mapped_column(ForeignKey("graph_snapshots.id"))
+    hypothesis_id: Mapped[UUID] = mapped_column(ForeignKey("hypotheses.id", ondelete="CASCADE"), index=True)
+    claim_type: Mapped[str] = mapped_column(String(24))
+    basis: Mapped[str] = mapped_column(String(24))
+    statement: Mapped[str] = mapped_column(Text)
+    derivation: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class ClaimEvidenceLink(Base):
+    __tablename__ = "claim_evidence_links"
+
+    claim_id: Mapped[UUID] = mapped_column(ForeignKey("claims.id", ondelete="CASCADE"), primary_key=True)
+    evidence_ref: Mapped[str] = mapped_column(String(256), primary_key=True)
+
+
+class InvestigationAction(Base):
+    __tablename__ = "investigation_actions"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("investigation_runs.id", ondelete="CASCADE"), index=True)
+    step_index: Mapped[int]
+    request_id: Mapped[UUID] = mapped_column(unique=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    skill_name: Mapped[str] = mapped_column(String(64))
+    guardrail_decision: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str] = mapped_column(Text)
+    details: Mapped[dict] = mapped_column(JSONB)

@@ -104,6 +104,40 @@ def _wazuh(record: dict, native_type: str) -> tuple[dict, str]:
     return mapping, _utc(data["utcTime"], sysmon=True)
 
 
+def _otrf_sysmon(record: dict, native_type: str) -> tuple[dict, str]:
+    attributes = {
+        "agent_id": record["Hostname"],
+        "process_guid": str(UUID(record["ProcessGuid"].strip("{}"))),
+        "process_id": _unsigned(record["ProcessId"]),
+        "process_name": basename(record["Image"]),
+        "image": record["Image"][:1024],
+        "sysmon_event_id": int(native_type),
+    }
+    if isinstance(record.get("CommandLine"), str) and record["CommandLine"].strip():
+        attributes["command_line"] = record["CommandLine"][:2048]
+    mapping = {
+        "event_kind": "telemetry",
+        "event_category": "process",
+        "event_type": "process.created",
+        "event_action": "process_start",
+        "event_outcome": "success",
+        "attributes": attributes,
+    }
+    if native_type == "3":
+        mapping.update(
+            event_category="network", event_type="network.connection",
+            event_action="network_connect", event_outcome="unknown",
+        )
+        attributes["protocol"] = record["Protocol"].lower()
+        for side, prefix in (("source", "Source"), ("destination", "Destination")):
+            attributes[f"{side}_ip"] = str(ip_address(record[f"{prefix}Ip"]))
+            attributes[f"{side}_port"] = _unsigned(record[f"{prefix}Port"])
+        initiated = str(record.get("Initiated", "")).lower()
+        if initiated in {"true", "false"}:
+            attributes["initiated"] = initiated == "true"
+    return mapping, _utc(record["UtcTime"], sysmon=True)
+
+
 def source_event_uuid(
     connector: str, identity: SourceIdentity, record: dict, binding: dict | None = None,
 ) -> UUID:
@@ -123,6 +157,14 @@ def normalize_event(
     if connector == "psl":
         fields, occurred_at = _psl(record)
         source = {**record["source"], "source_name": "Phishing Simulation Lab"}
+    elif connector == "otrf_sysmon":
+        fields, occurred_at = _otrf_sysmon(record, identity.event_type)
+        source = {
+            "source_id": identity.instance_id,
+            "source_type": "sysmon",
+            "source_name": f"OTRF Sysmon ({identity.instance_id})",
+            "source_instance_id": identity.instance_id,
+        }
     else:
         fields, occurred_at = _wazuh(record, identity.event_type)
         source = {

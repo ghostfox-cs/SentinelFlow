@@ -17,6 +17,10 @@ SCHEMAS = {
     "snapshot": ROOT / "schemas/v1/investigation-snapshot.schema.json",
     "source": ROOT / "schemas/v1/source-identity.schema.json",
     "phishing": ROOT / "schemas/v1/phishing-simulation-event.schema.json",
+    "hypothesis": ROOT / "schemas/v1/investigation-hypothesis.schema.json",
+    "claim": ROOT / "schemas/v1/investigation-claim.schema.json",
+    "sufficiency": ROOT / "schemas/v1/sufficiency-decision.schema.json",
+    "package": ROOT / "schemas/v1/investigation-package.schema.json",
 }
 FIXTURES = ROOT / "fixtures/contracts"
 REFERENCE_CASE = FIXTURES / "cases/awareness-001"

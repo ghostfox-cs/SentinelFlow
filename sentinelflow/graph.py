@@ -153,9 +153,10 @@ def _build(session: Session, report: dict, scenario: Scenario | None) -> dict:
         }
         _event_edges(event, destinations.get(event["event_id"]), scenario, edges, gaps)
 
-    for connector in ("psl", "wazuh"):
-        if connector not in connectors:
-            gaps.append({"reason": "source_evidence_unavailable", "connector": connector})
+    if connectors != {"otrf_sysmon"}:
+        for connector in ("psl", "wazuh"):
+            if connector not in connectors:
+                gaps.append({"reason": "source_evidence_unavailable", "connector": connector})
 
     started = {edge["to"] for edge in edges.values() if edge["type"] == "started_process"}
     connected = {edge["from"] for edge in edges.values() if edge["type"] == "network_connection_observed"}
