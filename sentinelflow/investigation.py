@@ -214,7 +214,8 @@ def _evidence_record(session: Session, snapshot: GraphSnapshot, ref: str) -> dic
                     "input_name": row.input_name, "connector": row.connector, "sha256": row.sha256,
                 }
             entry = session.get(EvidenceRecord, ref)
-            if entry is not None and entry.batch_id == UUID(batch_id) and entry.line_number == int(line):
+            if (entry is not None and entry.batch_id == UUID(batch_id) and entry.line_number == int(line)
+                    and entry.manifest.get("disposition") != "rejected"):
                 return {"kind": "source_row", "evidence_ref": ref, "sha256": entry.manifest["byte_sha256"]}
     raise HTTPException(status_code=404, detail="Evidence not found in case")
 

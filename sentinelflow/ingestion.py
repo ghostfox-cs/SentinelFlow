@@ -140,9 +140,9 @@ def stage_import(
     resolved = {}
     for number, line in enumerate(lines, start=1):
         row = {"batch_id": batch.id, "line_number": number}
+        raw = source_line_bytes(line)
         try:
             payload = _parse(line, number)
-            raw = source_line_bytes(line)
             identity = validate(payload)
             observed = observed_source(connector, identity, payload)
             if observed not in resolved:
@@ -164,6 +164,9 @@ def stage_import(
                 error_code="invalid_json_value",
                 reason="JSON value exceeds supported nesting",
             )
+        if row["status"] == "rejected":
+            row["raw_bytes"] = raw
+            stage_source_evidence(session, batch, number, row, conflicts_with_ref=None, content_digest=None)
         pending.append(row)
         if len(pending) == INSERT_CHUNK:
             session.execute(insert(SourceImportRow), pending)

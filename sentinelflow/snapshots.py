@@ -43,7 +43,11 @@ def build_snapshot_inputs(session: Session, graph, batch_ids, previous, resolved
     batches = list(session.scalars(select(SourceImportBatch).where(SourceImportBatch.id.in_(batch_ids))
                                   .order_by(SourceImportBatch.id)))
     events = list(session.scalars(select(CanonicalEvent).where(CanonicalEvent.origin_batch_id.in_(batch_ids))))
-    refs = set(session.scalars(select(EvidenceRecord.evidence_ref).where(EvidenceRecord.batch_id.in_(batch_ids))))
+    # Unvalidated inputs stay in the operator catalog.
+    refs = set(session.scalars(select(EvidenceRecord.evidence_ref).where(
+        EvidenceRecord.batch_id.in_(batch_ids),
+        EvidenceRecord.manifest["disposition"].astext != "rejected",
+    )))
     refs.update(f"{event.origin_batch_id}:{event.origin_line_number}" for event in events)
     if graph["scenario"]:
         refs.add(graph["scenario"]["evidence_ref"])

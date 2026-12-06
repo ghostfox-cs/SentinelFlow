@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SentinelFlow evidence manifest 1.0.0",
+  "title": "SentinelFlow evidence manifest 1.x",
   "type": "object",
   "required": [
     "schema_version",
@@ -16,7 +16,10 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "1.0.0"
+      "enum": [
+        "1.0.0",
+        "1.1.0"
+      ]
     },
     "evidence_ref": {
       "type": "string",
@@ -33,6 +36,7 @@
         "accepted",
         "duplicate",
         "conflict",
+        "rejected",
         "scenario"
       ]
     },
@@ -130,6 +134,24 @@
           "pattern": "^[0-9a-f]{64}$"
         }
       ]
+    },
+    "rejection": {
+      "type": "object",
+      "required": [
+        "error_code",
+        "reason"
+      ],
+      "properties": {
+        "error_code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false,
@@ -151,17 +173,15 @@
             "enum": [
               "accepted",
               "duplicate",
-              "conflict"
+              "conflict",
+              "rejected"
             ]
           },
           "origin": {
             "required": [
               "batch_id",
               "line",
-              "connector",
-              "source_event_id",
-              "source_instance_id",
-              "source_event_type"
+              "connector"
             ]
           }
         }
@@ -199,6 +219,89 @@
         "properties": {
           "conflicts_with_ref": {
             "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "disposition": {
+            "const": "rejected"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "rejection"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "1.1.0"
+          },
+          "event_id": {
+            "type": "null"
+          },
+          "content_sha256": {
+            "type": "null"
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "digest_origin": {
+                "const": "at_ingest"
+              },
+              "byte_sha256": {
+                "type": "string"
+              },
+              "size_bytes": {
+                "type": "integer"
+              }
+            }
+          },
+          {
+            "properties": {
+              "digest_origin": {
+                "const": "unavailable"
+              },
+              "byte_sha256": {
+                "type": "null"
+              },
+              "size_bytes": {
+                "type": "null"
+              }
+            }
+          }
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "rejection"
+          ]
+        },
+        "properties": {
+          "schema_version": {
+            "const": "1.0.0"
+          }
+        },
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "source_row"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "origin": {
+              "required": [
+                "source_event_id",
+                "source_instance_id",
+                "source_event_type"
+              ]
+            }
           }
         }
       }
