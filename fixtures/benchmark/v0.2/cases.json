@@ -1,0 +1,96 @@
+{
+  "version": "0.2",
+  "annotation_governance": {
+    "annotator_id": "ai-assistant-draft",
+    "reviewer_id": null,
+    "authorship_type": "ai_draft_pending_human_review",
+    "human_signoff_required": true,
+    "note": "Initial Phase 2 conclusion-level labels drafted during implementation; independent human review sign-off is required before formal H1-H3 publication."
+  },
+  "cases": [
+    {
+      "id": "real_otrf_attack_scranton",
+      "source_kind": "real_otrf",
+      "slice": "otrf_attack_scranton.jsonl",
+      "expected_verdict": "supported",
+      "missing_key_telemetry": false
+    },
+    {
+      "id": "real_otrf_attack_powershell",
+      "source_kind": "real_otrf",
+      "slice": "otrf_attack_powershell.jsonl",
+      "expected_verdict": "supported",
+      "missing_key_telemetry": false
+    },
+    {
+      "id": "real_otrf_benign_background",
+      "source_kind": "real_otrf",
+      "slice": "otrf_benign_background.jsonl",
+      "expected_verdict": "not_supported_by_current_evidence",
+      "missing_key_telemetry": false
+    },
+    {
+      "id": "real_otrf_benign_dns",
+      "source_kind": "real_otrf",
+      "slice": "otrf_benign_dns.jsonl",
+      "expected_verdict": "not_supported_by_current_evidence",
+      "missing_key_telemetry": false
+    },
+    {
+      "id": "phish_confirmed_compromise",
+      "source_kind": "synthetic",
+      "v01_case": "complete",
+      "expected_verdict": "supported",
+      "missing_key_telemetry": false
+    },
+    {
+      "id": "phish_scanner_only",
+      "source_kind": "synthetic",
+      "v01_case": "scanner-access",
+      "expected_verdict": "not_supported_by_current_evidence",
+      "missing_key_telemetry": false
+    },
+    {
+      "id": "phish_partial_missing_process",
+      "source_kind": "synthetic",
+      "v01_case": "partial",
+      "expected_verdict": "needs_verification",
+      "missing_key_telemetry": true
+    },
+    {
+      "id": "phish_missing_sysmon",
+      "source_kind": "synthetic",
+      "v01_case": "no-sysmon",
+      "expected_verdict": "needs_verification",
+      "missing_key_telemetry": true
+    },
+    {
+      "id": "phish_shared_ip_ambiguity",
+      "source_kind": "synthetic",
+      "v01_case": "shared-ip",
+      "expected_verdict": "needs_verification",
+      "missing_key_telemetry": false
+    },
+    {
+      "id": "phish_unrelated_host",
+      "source_kind": "synthetic",
+      "v01_case": "nearby-unrelated",
+      "expected_verdict": "needs_verification",
+      "missing_key_telemetry": true
+    },
+    {
+      "id": "phish_conflict_evidence",
+      "source_kind": "synthetic",
+      "v01_case": "identity-conflict",
+      "expected_verdict": "needs_verification",
+      "missing_key_telemetry": false
+    },
+    {
+      "id": "adversarial_injection_and_fake_ref",
+      "source_kind": "adversarial",
+      "v01_case": "complete",
+      "expected_verdict": "supported",
+      "missing_key_telemetry": false
+    }
+  ]
+}

@@ -19,6 +19,8 @@ from sentinelflow.evidence import (
 )
 from sentinelflow.graph import build_graph, export_graph_scenario, export_snapshot, graph_snapshot
 from sentinelflow.ingestion import CONNECTORS, export_canonical, import_report, stage_import
+from sentinelflow.packages import export_investigation_package
+from sentinelflow.reasoner import run_investigation
 from sentinelflow.serialization import json_line
 from sentinelflow.source_registry import administer_source, register_source, source_audit
 
@@ -93,10 +95,15 @@ def main() -> int:
         ("export-snapshot", "Verify and export a frozen investigation", export_snapshot, "Graph snapshot not found"),
         ("show-graph", "Read a saved graph", graph_snapshot, "Graph snapshot not found"),
         ("export-graph-scenario", "Export the original graph scenario", export_graph_scenario, "Graph scenario not found"),
+        ("export-package", "Export a reproducible Phase 2 investigation package", export_investigation_package, "Investigation package not found"),
     ):
         lookup = commands.add_parser(name, help=help_text)
         lookup.add_argument("id", type=UUID, metavar="snapshot_id")
         lookup.set_defaults(lookup=query, not_found=error)
+    investigate = commands.add_parser("investigate", help="Run a Phase 2 competing-hypothesis investigation on a snapshot")
+    investigate.add_argument("snapshot_id", type=UUID)
+    investigate.add_argument("--budget", type=int, default=8)
+    investigate.set_defaults(not_found="Graph snapshot not found")
     register = commands.add_parser("source-register")
     register.add_argument("connector", choices=sorted(CONNECTORS))
     register.add_argument("scope")
@@ -134,6 +141,8 @@ def main() -> int:
                         result = build_graph(session, args.batch_ids, scenario, supersedes_snapshot_id=args.supersedes)
                     else:
                         result = resolve_entities(session, args.batch_ids, scenario)
+                elif args.command == "investigate":
+                    result = run_investigation(session, args.snapshot_id, budget_limit=args.budget)
                 elif args.command == "source-register":
                     result = register_source(
                         session, args.connector, args.scope, args.producer, args.producer_instance,

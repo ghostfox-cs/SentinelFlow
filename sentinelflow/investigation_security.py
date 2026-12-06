@@ -144,8 +144,10 @@ def _error(status, detail, request_id, **headers):
 
 
 def _target(path):
-    match = re.fullmatch(rf"/({UUID_PATTERN})(?:/evidence/({EVIDENCE_PATTERN})(?:/raw)?|/timeline|/graph)?",
-                         path.removeprefix(CASES_PATH).lower().rstrip("/"))
+    match = re.fullmatch(
+        rf"/({UUID_PATTERN})(?:/evidence/({EVIDENCE_PATTERN})(?:/raw)?|/timeline|/graph|/hypotheses|/claims|/sufficiency|/package)?",
+        path.removeprefix(CASES_PATH).lower().rstrip("/"),
+    )
     return (UUID(match[1]), match[2]) if match else (None, None)
 
 

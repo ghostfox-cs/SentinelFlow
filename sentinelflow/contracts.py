@@ -8,6 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS = {
     "canonical": ROOT / "schemas/v1/canonical-event.schema.json",
     "phishing": ROOT / "schemas/v1/phishing-simulation-event.schema.json",
+    "hypothesis": ROOT / "schemas/v1/investigation-hypothesis.schema.json",
+    "claim": ROOT / "schemas/v1/investigation-claim.schema.json",
+    "sufficiency": ROOT / "schemas/v1/sufficiency-decision.schema.json",
+    "package": ROOT / "schemas/v1/investigation-package.schema.json",
 }
 
 

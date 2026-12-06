@@ -17,6 +17,8 @@ from sentinelflow.evidence import (
     require_canonical_integrity,
 )
 from sentinelflow.graph import export_graph_scenario, graph_snapshot
+from sentinelflow.packages import export_investigation_package
+from sentinelflow.reasoner import latest_investigation
 from sentinelflow.investigation_security import CASES_PATH, EVIDENCE_PATTERN, RESPONSE_HEADERS
 from sentinelflow.models import EvidenceRecord, CanonicalEvent, GraphEdgeEvidence, GraphNode, GraphSnapshot, SourceImportBatch
 from sentinelflow.serialization import timestamp
@@ -323,3 +325,44 @@ def evidence_raw(snapshot_id: UUID, evidence_ref: EvidenceRef, session: Database
         content=raw, media_type="application/octet-stream",
         headers={**RESPONSE_HEADERS, "Content-Disposition": 'attachment; filename="evidence.bin"'},
     )
+
+
+def _latest_run(session: Session, snapshot_id: UUID) -> dict:
+    _case(session, snapshot_id)
+    _verified_graph(session, snapshot_id)
+    run = latest_investigation(session, snapshot_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="No investigation run found for case snapshot")
+    return run
+
+
+@router.get("/{snapshot_id}/hypotheses", responses={404: {"description": "Case or investigation not found"}})
+def case_hypotheses(snapshot_id: UUID, session: Database) -> dict:
+    """Read competing hypotheses from the latest investigation run for this snapshot."""
+    run = _latest_run(session, snapshot_id)
+    return {"run_id": run["run_id"], "snapshot_id": str(snapshot_id), "items": run["hypotheses"]}
+
+
+@router.get("/{snapshot_id}/claims", responses={404: {"description": "Case or investigation not found"}})
+def case_claims(snapshot_id: UUID, session: Database) -> dict:
+    """Read evidence-grounded claims from the latest investigation run for this snapshot."""
+    run = _latest_run(session, snapshot_id)
+    return {"run_id": run["run_id"], "snapshot_id": str(snapshot_id), "items": run["claims"]}
+
+
+@router.get("/{snapshot_id}/sufficiency", responses={404: {"description": "Case or investigation not found"}})
+def case_sufficiency(snapshot_id: UUID, session: Database) -> dict:
+    """Read the deterministic sufficiency decision for the latest investigation run."""
+    run = _latest_run(session, snapshot_id)
+    return run["sufficiency"]
+
+
+@router.get("/{snapshot_id}/package", responses={404: {"description": "Case or investigation not found"}})
+def case_package(snapshot_id: UUID, session: Database) -> dict:
+    """Export the reproducible Phase 2 investigation package for this snapshot."""
+    _case(session, snapshot_id)
+    _verified_graph(session, snapshot_id)
+    package = export_investigation_package(session, snapshot_id)
+    if package is None:
+        raise HTTPException(status_code=404, detail="No investigation package found for case snapshot")
+    return package

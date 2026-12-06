@@ -142,6 +142,37 @@ def _wazuh_observations(
     return observations
 
 
+def _otrf_sysmon_observations(
+    attributes: dict, scope: dict[str, str], raw: bytes, event_id: str, review: list[dict],
+) -> list[Observation]:
+    host_name = attributes["agent_id"]
+    host_scope = {**scope, "agent_id": host_name}
+    observations = [
+        Observation("host", host_name, scope, "observer"),
+        Observation("process", attributes["process_guid"], host_scope, "process"),
+    ]
+    for side in ("source", "destination"):
+        if f"{side}_ip" in attributes:
+            observations.append(Observation(
+                "ip", attributes[f"{side}_ip"], host_scope, side,
+                transport=(attributes["protocol"], attributes[f"{side}_port"]),
+            ))
+    data = json.loads(raw)
+    account = data.get("User")
+    account = account.strip() if isinstance(account, str) and len(account) <= 256 else None
+    sid = data.get("UserID")
+    if isinstance(sid, str) and SID.fullmatch(sid):
+        observations.append(Observation("user", sid.upper(), host_scope, "account", account_name=account))
+    elif account:
+        review.append({
+            "reason": "account_without_stable_id",
+            "event_ids": [event_id],
+            "account_name": account,
+            "scope": host_scope,
+        })
+    return observations
+
+
 def _reference(
     observation: Observation, event_id: str, evidence_refs: list[str], entities: dict[str, dict],
 ) -> dict:
@@ -261,6 +292,8 @@ def resolve_entities(
 
             if batch.connector == "psl":
                 observations = _psl_observations(attributes, scope)
+            elif batch.connector == "otrf_sysmon":
+                observations = _otrf_sysmon_observations(attributes, scope, raw, event_id, review)
             else:
                 observations = _wazuh_observations(attributes, scope, raw, event_id, review)
 

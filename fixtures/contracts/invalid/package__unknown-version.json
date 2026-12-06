@@ -1,0 +1,21 @@
+{
+  "schema_version": "2.0.0",
+  "package_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "run_id": "22222222-2222-4222-8222-222222222222",
+  "snapshot_id": "33333333-3333-4333-8333-333333333333",
+  "snapshot_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "case_id": "awareness-001",
+  "versions": {
+    "application": "0.2.0",
+    "code_sha": "0000000000000000000000000000000000000000",
+    "policy_version": "1.0.0",
+    "ruleset_version": "1.0.0",
+    "reasoner_id": "deterministic-rule-v1"
+  },
+  "sufficiency": {},
+  "hypotheses": [],
+  "claims": [],
+  "actions": [],
+  "evidence_index": [],
+  "report_markdown": ""
+}
