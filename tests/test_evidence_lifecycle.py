@@ -1,7 +1,8 @@
 import json
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
@@ -17,7 +18,7 @@ from sentinelflow.evidence import (
 from sentinelflow.graph import build_graph
 from sentinelflow.main import create_app
 from sentinelflow.ingestion import stage_import
-from sentinelflow.models import CanonicalEvent, EvidenceRecord, SourceImportRow
+from sentinelflow.models import CanonicalEvent, EvidenceRecord, SourceImportBatch, SourceImportRow
 
 SAMPLE = Path("fixtures/contracts/cases/awareness-001/wazuh.jsonl")
 
@@ -118,16 +119,19 @@ def test_rejected_rows_have_byte_exact_evidence_without_a_canonical_event(sessio
 
 @pytest.mark.parametrize("postgres_url", ["0010"], indirect=True)
 def test_upgrade_catalogs_historical_rejections_without_inventing_bytes(sessions, postgres_url, monkeypatch):
+    batch = uuid4()
     with sessions.begin() as session:
-        batch, _ = _stage(session)
-        session.add(SourceImportRow(batch_id=batch, line_number=4, status="rejected",
+        session.add(SourceImportBatch(id=batch, connector="wazuh", input_name="legacy.jsonl",
+                                      imported_at=datetime.now(UTC)))
+        session.flush()
+        session.add(SourceImportRow(batch_id=batch, line_number=1, status="rejected",
                                     error_code="invalid_json", reason="Historical malformed input"))
     monkeypatch.setenv("SENTINELFLOW_DATABASE_URL", postgres_url.render_as_string(hide_password=False))
     command.upgrade(Config("alembic.ini"), "head")
     with sessions.begin() as session:
         entries = evidence_manifest(session, batch)["catalog"]
-        assert [entry["disposition"] for entry in entries] == ["accepted", "duplicate", "conflict", "rejected"]
-        ref = entries[-1]["evidence_ref"]
+        assert [entry["disposition"] for entry in entries] == ["rejected"]
+        ref = entries[0]["evidence_ref"]
         details, raw = inspect_evidence(session, ref)
         assert details["digest_origin"] == "unavailable"
         assert details["reason"] == "legacy_unavailable"

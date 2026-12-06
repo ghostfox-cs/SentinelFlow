@@ -12,7 +12,10 @@ from sqlalchemy import Text, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
-from sentinelflow.evidence import EvidenceIntegrityError, export_evidence, export_evidence_ref, inspect_evidence
+from sentinelflow.evidence import (
+    CanonicalIntegrityError, EvidenceIntegrityError, export_evidence, export_evidence_ref, inspect_evidence,
+    require_canonical_integrity,
+)
 from sentinelflow.graph import export_graph_scenario, graph_snapshot
 from sentinelflow.investigation_security import CASES_PATH, EVIDENCE_PATTERN, RESPONSE_HEADERS
 from sentinelflow.models import EvidenceRecord, CanonicalEvent, GraphEdgeEvidence, GraphNode, GraphSnapshot, SourceImportBatch
@@ -127,6 +130,9 @@ def timeline(snapshot_id: UUID, session: Database, limit: PageLimit = 50, offset
         return {"snapshot_id": str(snapshot_id), "items": items,
                 "next_offset": offset + limit if len(rows) > limit else None}
     batches = [UUID(value) for value in snapshot.details["batch_ids"]]
+    events = select(CanonicalEvent).where(CanonicalEvent.origin_batch_id.in_(batches)).execution_options(yield_per=500)
+    for event in session.scalars(events):
+        _verified_canonical_payload(session, event)
     occurred_at = CanonicalEvent.payload["time"]["event_time"].astext
     # Canonical times are UTC and have no insignificant trailing fractional zeros.
     seconds = func.left(occurred_at, 19).collate("C")
@@ -197,9 +203,7 @@ def _evidence_record(session: Session, snapshot: GraphSnapshot, ref: str) -> dic
         if batch_id in snapshot.details["batch_ids"] and int(line) <= 2**31 - 1:
             row = session.execute(
                 select(
-                    CanonicalEvent.id, CanonicalEvent.origin_line_number,
-                    SourceImportBatch.input_name, SourceImportBatch.connector,
-                    CanonicalEvent.payload["raw_event"]["payload_sha256"].astext.label("sha256"),
+                    CanonicalEvent, SourceImportBatch.input_name, SourceImportBatch.connector,
                 )
                 .join(SourceImportBatch, SourceImportBatch.id == CanonicalEvent.origin_batch_id)
                 .where(
@@ -208,16 +212,28 @@ def _evidence_record(session: Session, snapshot: GraphSnapshot, ref: str) -> dic
                 )
             ).one_or_none()
             if row is not None:
+                event, input_name, connector = row
+                payload = _verified_canonical_payload(session, event)
                 return {
-                    "kind": "event", "evidence_ref": ref, "event_id": str(row.id),
-                    "batch_id": batch_id, "line": row.origin_line_number,
-                    "input_name": row.input_name, "connector": row.connector, "sha256": row.sha256,
+                    "kind": "event", "evidence_ref": ref, "event_id": str(event.id),
+                    "batch_id": batch_id, "line": event.origin_line_number,
+                    "input_name": input_name, "connector": connector,
+                    "sha256": payload["raw_event"]["payload_sha256"],
                 }
             entry = session.get(EvidenceRecord, ref)
             if (entry is not None and entry.batch_id == UUID(batch_id) and entry.line_number == int(line)
                     and entry.manifest.get("disposition") != "rejected"):
                 return {"kind": "source_row", "evidence_ref": ref, "sha256": entry.manifest["byte_sha256"]}
     raise HTTPException(status_code=404, detail="Evidence not found in case")
+
+
+def _verified_canonical_payload(session, event):
+    try:
+        require_canonical_integrity(event)
+    except CanonicalIntegrityError as error:
+        _audit_reason(session, str(error))
+        raise HTTPException(status_code=409, detail=str(error), headers=RESPONSE_HEADERS) from error
+    return event.payload
 
 
 def _audit_reason(session, reason):

@@ -13,7 +13,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sqlalchemy.orm import Session
 
-from sentinelflow.evidence import EvidenceIntegrityError, batch_origins, verified_source_bytes
+from sentinelflow.evidence import CanonicalIntegrityError, EvidenceIntegrityError, batch_origins, verified_source_bytes
 from sentinelflow.models import SourceImportBatch
 
 REVIEW_WINDOW = timedelta(seconds=60)
@@ -227,6 +227,9 @@ def resolve_entities(
             event_id = str(canonical.id)
             try:
                 raw = verified_source_bytes(session, canonical, row)
+            except CanonicalIntegrityError as error:
+                review.append({"reason": str(error), "event_ids": [event_id]})
+                continue
             except EvidenceIntegrityError:
                 review.append({"reason": "unverified_source_evidence", "event_ids": [event_id]})
                 continue

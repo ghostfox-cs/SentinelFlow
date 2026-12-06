@@ -9,11 +9,11 @@ from hashlib import sha256
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from sentinelflow.evidence import EvidenceIntegrityError, inspect_evidence
+from sentinelflow.evidence import EvidenceIntegrityError, canonical_integrity, inspect_evidence
 from sentinelflow.models import CanonicalEvent, EvidenceRecord, SnapshotTimeline, SourceImportBatch
 from sentinelflow.serialization import json_line
 
-SNAPSHOT_VERSION = "1.0.0"
+SNAPSHOT_VERSION = "1.1.0"
 
 
 class SnapshotIntegrityError(EvidenceIntegrityError):
@@ -68,8 +68,12 @@ def build_snapshot_inputs(session: Session, graph, batch_ids, previous, resolved
     by_event = {event["event_id"]: sorted({item["entity_id"] for item in event["entities"]})
                 for event in resolved["events"]}
     timeline = []
+    canonical_digests = {}
     for event in events:
+        if canonical_integrity(event)["status"] != "verified":
+            continue
         event_id = str(event.id)
+        canonical_digests[event_id] = event.canonical_payload_sha256
         timeline.append({
             "event_id": event_id, "event_type": event.payload["event_type"],
             "occurred_at": event.payload["time"]["event_time"], "source_type": event.payload["source"]["source_type"],
@@ -85,6 +89,7 @@ def build_snapshot_inputs(session: Session, graph, batch_ids, previous, resolved
         "batches": [{"batch_id": str(batch.id), "connector": batch.connector,
                      "source_bindings": batch.source_bindings} for batch in batches],
         "selected_event_ids": [item["event_id"] for item in timeline],
+        "canonical_event_digests": canonical_digests,
         "parser_versions": {"psl": "1.0.0", "wazuh": "1.0.0"},
         "rule_version": graph["graph_version"], "code_sha": code_revision(),
         "source_registry_version": "1.0.0",

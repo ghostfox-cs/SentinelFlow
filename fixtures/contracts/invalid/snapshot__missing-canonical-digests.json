@@ -1,0 +1,33 @@
+{
+  "snapshot": {
+    "snapshot_id": "ef2ab389-9ed3-42c6-93ca-c52431674f4e",
+    "created_at": "2026-12-05T12:00:00Z",
+    "snapshot_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "graph_version": "1.0.0",
+    "batch_ids": [],
+    "case_id": null,
+    "scenario": null,
+    "gaps": [],
+    "review": [],
+    "nodes": [],
+    "edges": [],
+    "evidence": [],
+    "snapshot_version": "1.1.0",
+    "snapshot_status": "frozen",
+    "supersedes_snapshot_id": null,
+    "input_manifest": {
+      "batches": [],
+      "selected_event_ids": [],
+      "parser_versions": {
+        "wazuh": "1.0.0",
+        "psl": "1.0.0"
+      },
+      "rule_version": "1.0.0",
+      "code_sha": null,
+      "source_registry_version": null,
+      "scenario_sha256": null,
+      "evidence_index": []
+    }
+  },
+  "timeline": []
+}
