@@ -6,10 +6,10 @@
 
 | 案例 | 对应证据 | 人工结论 | 支持证据 | 反证或缺口 | 理由 |
 | --- | --- | --- | --- | --- | --- |
-| `birthday-link` | [birthday-link.jsonl](../fixtures/benchmark/v0.2/botsv3/birthday-link.jsonl) | 待填写 | 待填写 | 待填写 | 待填写 |
-| `financial-plan` | [financial-plan.jsonl](../fixtures/benchmark/v0.2/botsv3/financial-plan.jsonl) | 待填写 | 待填写 | 待填写 | 待填写 |
+| `birthday-link` | [birthday-link.jsonl](../fixtures/benchmark/v0.2/botsv3/birthday-link.jsonl) | `needs_verification` | `birthday-link.jsonl:L1–L2` 的 Message-ID 相同。Exchange 记录送达，SMTP 传感器观测到 `250`。`birthday-link.jsonl:L4–L5` 记录同一浏览器进程创建两个不同文件。`birthday-link.jsonl:L7–L8` 的主机和进程代号相同。 | `birthday-link.jsonl:L8` 的 Sysmon `UtcTime` 与 Splunk `_time` 相差约 21 小时 34 分 22 秒。按 `_time` 排序，L8 比 L7 晚 5 秒，按 `UtcTime` 排序则在进程启动之前。还缺收件人与主机的归属、邮件交互与文件或进程活动的关联证据。 | 先核对原始 Sysmon 事件及 Splunk 对时间字段的解析，再判断进程启动和网络连接的顺序。现有切片无法把邮件交互、目标终端和失陷迹象连起来。 |
+| `financial-plan` | [financial-plan.jsonl](../fixtures/benchmark/v0.2/botsv3/financial-plan.jsonl) | `not_supported_by_current_evidence` | `financial-plan.jsonl:L1` 记录一封邮件被隔离。`financial-plan.jsonl:L2–L3` 记录另一 Message-ID 的邮件送达，且对应 SMTP 事务返回 `250`。`financial-plan.jsonl:L4` 记录一次 `svchost.exe` 启动。 | `financial-plan.jsonl:L1–L3` 中两封邮件的 Message-ID 不同，缺少关联两条邮件跟踪的记录。`financial-plan.jsonl:L4` 缺少能判定进程性质的上下文，也缺少收件人到主机的归属、邮件交互和进程因果证据。 | 当前四条记录无法证明被隔离的邮件后来送达，也无法将终端活动与任一封邮件关联。结论限于当前证据覆盖的范围。 |
 
-标注者、日期与时区、评审提交 SHA 均待填写。独立复核状态为 `pending`。
+人工标注确认者：`ghostfox-cs`。确认日期：2026-12-07（Asia/Shanghai，UTC+08:00）。评审提交 SHA：`0c90d57991c63e047eecf537f5193a6714d9fd9208bc67720d5d21af63208f4c`。两案的人工标注结论已确认。
 
 ## 证据核对点
 
