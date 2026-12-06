@@ -11,6 +11,7 @@ SCHEMAS = {
     "hypothesis": ROOT / "schemas/v1/investigation-hypothesis.schema.json",
     "claim": ROOT / "schemas/v1/investigation-claim.schema.json",
     "sufficiency": ROOT / "schemas/v1/sufficiency-decision.schema.json",
+    "snapshot": ROOT / "schemas/v1/investigation-snapshot.schema.json",
     "package": ROOT / "schemas/v1/investigation-package.schema.json",
 }
 

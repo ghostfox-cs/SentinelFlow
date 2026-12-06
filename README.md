@@ -8,6 +8,20 @@
 
 当前版本支持离线安全意识演练、合成终端事件回放，以及 Wazuh 和 PSL JSONL 导入。导入时执行校验、UTC 规范化、去重和冲突记录，并保存可核验的原始证据。
 
+## Phase 2 调查与离线核验
+
+`investigate` 和 `export-package` 要求已冻结且摘要有效的快照。历史 `legacy_partial` 快照仍可通过图谱接口查看，需重建后才能调查。规则集 1.0.0 的历史调查需重新运行。若旧快照的输入包含 SMTP 记录，但图谱尚无对应关系，先用原批次重建快照。
+
+钓鱼调查分别记录邮件提交、SMTP 接收和 SMTP 拒绝。SMTP 接收只证明邮件服务器接收。充分性门控要求同一邮件与收件人、受控资产归属以及同一进程的创建与连接形成有序链路。链接访问到进程创建、进程创建到网络连接两个区间各采用五分钟默认窗口。多条来自同一遥测源的记录和场景映射均不构成独立来源佐证。
+
+```bash
+python -m sentinelflow.cli export-package <snapshot_id> > investigation.json
+python -m sentinelflow.cli verify-package investigation.json
+python -m sentinelflow.cli verify-package investigation.json --expected-snapshot-sha256 <trusted_sha256>
+```
+
+调查包 1.1 包含冻结 Snapshot、Timeline 和证据索引。离线验证会复算包摘要与快照摘要，并校验调查对象的引用关系。执行调查时会按冻结摘要重新核验原始遥测字节，包中保留摘要和引用。可传入从可信渠道获得的快照摘要来确认包引用的是预期快照。旧版 1.0 包只能核对外层摘要。
+
 ## 研发路线图
 
 | 阶段 | 状态 | 核心能力 |

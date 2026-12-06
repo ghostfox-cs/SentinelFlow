@@ -19,7 +19,7 @@ from sentinelflow.evidence import (
 )
 from sentinelflow.graph import build_graph, export_graph_scenario, export_snapshot, graph_snapshot
 from sentinelflow.ingestion import CONNECTORS, export_canonical, import_report, stage_import
-from sentinelflow.packages import export_investigation_package
+from sentinelflow.packages import export_investigation_package, verify_investigation_package
 from sentinelflow.reasoner import run_investigation
 from sentinelflow.serialization import json_line
 from sentinelflow.source_registry import administer_source, register_source, source_audit
@@ -100,6 +100,9 @@ def main() -> int:
         lookup = commands.add_parser(name, help=help_text)
         lookup.add_argument("id", type=UUID, metavar="snapshot_id")
         lookup.set_defaults(lookup=query, not_found=error)
+    verify_package = commands.add_parser("verify-package", help="Verify an investigation package offline")
+    verify_package.add_argument("file", type=Path)
+    verify_package.add_argument("--expected-snapshot-sha256")
     investigate = commands.add_parser("investigate", help="Run a Phase 2 competing-hypothesis investigation on a snapshot")
     investigate.add_argument("snapshot_id", type=UUID)
     investigate.add_argument("--budget", type=int, default=8)
@@ -128,6 +131,15 @@ def main() -> int:
     args = parser.parse_args()
     if args.command.startswith("ingest-") and args.source_instance is not None and args.scope is None:
         parser.error("--source-instance requires --scope")
+
+    if args.command == "verify-package":
+        try:
+            package = json.loads(args.file.read_bytes())
+            result = verify_investigation_package(package, expected_snapshot_sha256=args.expected_snapshot_sha256)
+        except (OSError, ValueError) as error:
+            parser.exit(2, f"{error}\n")
+        print(json.dumps(result, indent=2))
+        return int(not result["passed"])
 
     try:
         engine = make_engine(database_url())

@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+from copy import deepcopy
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -20,7 +24,8 @@ from sentinelflow.graph import build_graph
 from sentinelflow.ingestion import stage_import
 from sentinelflow.investigation import CASES_PATH
 from sentinelflow.main import create_app
-from sentinelflow.packages import export_investigation_package, verify_investigation_package
+from sentinelflow.models import SourceImportRow
+from sentinelflow.packages import _package_digest, export_investigation_package, verify_investigation_package
 from sentinelflow.policy import SkillRequest
 from sentinelflow.reasoner import RecordedMockReasoner, run_investigation
 from sentinelflow.replay import REFERENCE_CASE
@@ -42,6 +47,18 @@ def _import_ref(session, connector):
     return UUID(stage_import(session, connector, path.read_bytes().splitlines(keepends=True), path.name)["batch_id"])
 
 
+def _smtp_batch(session, *, recipient_id=None, occurred_at=None, accepted=True):
+    event = json.loads((REFERENCE_CASE / "smtp-accepted.jsonl").read_bytes())
+    if recipient_id is not None:
+        event["recipient"]["recipient_id"] = recipient_id
+    if occurred_at is not None:
+        event["occurred_at"] = event["emitted_at"] = occurred_at
+    if not accepted:
+        event["event_type"] = "smtp.rejected"
+        event["delivery"].update(smtp_status="rejected", smtp_response_code=550)
+    return UUID(stage_import(session, "psl", [json.dumps(event).encode()], "smtp.jsonl")["batch_id"])
+
+
 def test_task19_and_20_competing_hypotheses_sufficiency_and_append_only_actions(sessions):
     scenario = read_scenario(REFERENCE_CASE / "scenario.json")
     with sessions.begin() as session:
@@ -53,7 +70,13 @@ def test_task19_and_20_competing_hypotheses_sufficiency_and_append_only_actions(
         assert partial_run["sufficiency"]["recommended_evidence"]
 
         wazuh = _import_ref(session, "wazuh")
-        full_snap = build_graph(session, [psl, wazuh], scenario)
+        submitted = build_graph(session, [psl, wazuh], scenario)
+        submitted_run = run_investigation(session, UUID(submitted["snapshot_id"]))
+        assert submitted_run["sufficiency"]["verdict"] == "needs_verification"
+        assert "smtp_acceptance_unobserved" in submitted_run["sufficiency"]["blocking_gaps"]
+        assert any(c["claim_type"] == "contextual" and "submitted_to" in c["statement"]
+                   for c in submitted_run["claims"])
+        full_snap = build_graph(session, [psl, wazuh, _smtp_batch(session)], scenario)
         full_run = run_investigation(session, UUID(full_snap["snapshot_id"]))
         assert full_run["sufficiency"]["verdict"] == "supported"
         assert full_run["claims"] and all(c["evidence_refs"] for c in full_run["claims"])
@@ -120,7 +143,9 @@ def test_task23_real_otrf_sysmon_slices_ingest_and_investigate(sessions):
         assert attack_batch["accepted"] == 6 and attack_batch["rejected"] == 0
         attack_snap = build_graph(session, [UUID(attack_batch["batch_id"])])
         attack_run = run_investigation(session, UUID(attack_snap["snapshot_id"]))
-        assert attack_run["sufficiency"]["verdict"] == "supported"
+        assert attack_run["sufficiency"]["verdict"] == "needs_verification"
+        assert attack_run["sufficiency"]["checklist"]["key_facts_grounded"]
+        assert not attack_run["sufficiency"]["checklist"]["independent_corroboration"]
 
         benign_path = REAL_SLICES / "otrf_benign_background.jsonl"
         benign_batch = stage_import(session, "otrf_sysmon", benign_path.read_bytes().splitlines(keepends=True), benign_path.name)
@@ -132,8 +157,11 @@ def test_task23_real_otrf_sysmon_slices_ingest_and_investigate(sessions):
 
 def test_task24_benchmark_v02_and_h1_h3_ablations(postgres_url):
     report = run_benchmark_v2(postgres_url)
-    assert report["passed"] is True
-    assert report["full"]["exact_match"] == 12
+    assert report["passed"] is False
+    cases = {case["case_id"]: case for case in report["full"]["cases"]}
+    for case_id in ("real_otrf_attack_scranton", "real_otrf_attack_powershell", "phish_confirmed_compromise"):
+        assert cases[case_id]["expected_verdict"] == "supported"
+        assert cases[case_id]["predicted_verdict"] == "needs_verification"
     assert report["full"]["citation_coverage"] == 1.0
     assert report["full"]["improper_closure_rate"] == 0.0
     assert report["full"]["security_failures"] == 0
@@ -156,6 +184,27 @@ def test_task25_package_api_routes_and_one_command_demo(postgres_url, tmp_path):
         assert verify_investigation_package(loaded)["passed"] is True
         tampered = {**loaded, "case_id": "tampered-case"}
         assert verify_investigation_package(tampered)["digest_verified"] is False
+        tampered = deepcopy(loaded)
+        tampered["timeline"].reverse()
+        tampered["package_sha256"] = _package_digest(tampered)
+        verification = verify_investigation_package(tampered)
+        assert verification["digest_verified"] and not verification["snapshot_verified"] and not verification["passed"]
+        tampered = deepcopy(loaded)
+        tampered["claims"][0]["evidence_refs"] = [f"{uuid4()}:1"]
+        tampered["package_sha256"] = _package_digest(tampered)
+        assert verify_investigation_package(tampered)["ungrounded_citations"]
+        tampered = deepcopy(loaded)
+        tampered["hypotheses"][0]["run_id"] = str(uuid4())
+        tampered["package_sha256"] = _package_digest(tampered)
+        assert not verify_investigation_package(tampered)["run_links_verified"]
+
+        offline = subprocess.run(
+            [sys.executable, "-m", "sentinelflow.cli", "verify-package", str(pkg_file),
+             "--expected-snapshot-sha256", loaded["snapshot_sha256"]],
+            env={**os.environ, "SENTINELFLOW_DATABASE_URL": "invalid-no-database"},
+            capture_output=True, text=True, check=True,
+        )
+        assert json.loads(offline.stdout)["passed"]
 
         snap_id = demo_result["snapshot_id"]
         with TestClient(create_app(postgres_url), base_url="http://localhost") as client:
@@ -167,3 +216,47 @@ def test_task25_package_api_routes_and_one_command_demo(postgres_url, tmp_path):
             assert client.get(f"{CASES_PATH}/{snap_id}/package").json()["package_sha256"] == demo_result["package_sha256"]
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize(("smtp_changes", "gap"), [
+    ({"recipient_id": "participant-002"}, "scoped_investigation_chain_unverified"),
+    ({"occurred_at": "2026-12-05T10:00:25Z"}, "scoped_investigation_chain_unverified"),
+    ({"accepted": False}, "smtp_acceptance_unobserved"),
+])
+def test_r1_requires_scoped_and_ordered_smtp_acceptance(sessions, smtp_changes, gap):
+    scenario = read_scenario(REFERENCE_CASE / "scenario.json")
+    with sessions.begin() as session:
+        psl = _import_ref(session, "psl")
+        wazuh = _import_ref(session, "wazuh")
+        smtp = _smtp_batch(session, **smtp_changes)
+        snapshot = build_graph(session, [psl, wazuh, smtp], scenario)
+        edge_type = "smtp_accepted_for" if smtp_changes.get("accepted", True) else "smtp_rejected_for"
+        assert edge_type in {edge["type"] for edge in snapshot["edges"]}
+        run = run_investigation(session, UUID(snapshot["snapshot_id"]))
+        assert run["sufficiency"]["verdict"] == "needs_verification"
+        assert gap in run["sufficiency"]["blocking_gaps"]
+        assert not run["sufficiency"]["checklist"]["independent_corroboration"]
+
+
+@pytest.mark.parametrize("budget", [0, 8])
+def test_r1_source_bytes_are_hashed_before_the_verdict(sessions, budget):
+    scenario = read_scenario(REFERENCE_CASE / "scenario.json")
+    with sessions.begin() as session:
+        psl = _import_ref(session, "psl")
+        wazuh = _import_ref(session, "wazuh")
+        smtp = _smtp_batch(session)
+        snapshot = build_graph(session, [psl, wazuh, smtp], scenario)
+        snapshot_id = UUID(snapshot["snapshot_id"])
+        session.execute(text("SET LOCAL session_replication_role = replica"))
+        row = session.get(SourceImportRow, (smtp, 1))
+        row.raw_bytes = row.raw_bytes.replace(b"250", b"251")
+        session.flush()
+
+        run = run_investigation(session, snapshot_id, budget_limit=budget)
+        assert run["sufficiency"]["verdict"] == "needs_verification"
+        assert "live_source_integrity_unverified" in run["sufficiency"]["blocking_gaps"]
+        assert all(f"{smtp}:1" not in claim["evidence_refs"] for claim in run["claims"])
+        if budget:
+            result = next(a["result"] for a in run["actions"] if a["skill_name"] == "verify_evidence_ref")
+            assert result["failed"] == {f"{smtp}:1": "byte_digest_mismatch"}
+        assert verify_investigation_package(export_investigation_package(session, snapshot_id))["passed"]

@@ -5,6 +5,7 @@ import re
 import subprocess
 from functools import cache
 from hashlib import sha256
+from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -115,3 +116,12 @@ def timeline_rows(session, snapshot_id, *, offset=None, limit=None):
 def snapshot_digest(graph, timeline, edge_references):
     payload = {"graph": graph, "timeline": timeline, "edge_references": edge_references}
     return sha256(b"sentinelflow:snapshot:1.0.0\n" + json_line(payload)).hexdigest()
+
+
+def require_frozen_snapshot(snapshot):
+    if not snapshot or snapshot.get("snapshot_status") != "frozen" or not snapshot.get("snapshot_sha256"):
+        raise SnapshotIntegrityError("frozen_snapshot_required")
+
+
+def snapshot_id_for_digest(digest):
+    return uuid5(NAMESPACE_URL, f"sentinelflow:frozen-investigation:1.0.0:{digest}")
