@@ -12,12 +12,13 @@ from sqlalchemy import Text, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
+from sentinelflow.contracts import ContractError
 from sentinelflow.evidence import (
     CanonicalIntegrityError, EvidenceIntegrityError, export_evidence, export_evidence_ref, inspect_evidence,
     require_canonical_integrity,
 )
 from sentinelflow.graph import export_graph_scenario, graph_snapshot
-from sentinelflow.packages import export_investigation_package
+from sentinelflow.packages import export_investigation_package, verify_investigation_package
 from sentinelflow.reasoner import latest_investigation
 from sentinelflow.investigation_security import CASES_PATH, EVIDENCE_PATTERN, RESPONSE_HEADERS
 from sentinelflow.models import EvidenceRecord, CanonicalEvent, GraphEdgeEvidence, GraphNode, GraphSnapshot, SourceImportBatch
@@ -373,3 +374,34 @@ def case_package(snapshot_id: UUID, session: Database) -> dict:
     if package is None:
         raise HTTPException(status_code=404, detail="No investigation package found for case snapshot")
     return package
+
+
+@router.get("/{snapshot_id}/analysis")
+def case_analysis(snapshot_id: UUID, session: Database) -> dict:
+    """Read the conclusion and claims from the same investigation run."""
+    run = _latest_run(session, snapshot_id)
+    return {key: run[key] for key in ("run_id", "sufficiency", "hypotheses", "claims")}
+
+
+@router.get("/{snapshot_id}/report")
+def case_report(snapshot_id: UUID, session: Database, expected_run_id: UUID | None = None) -> dict:
+    """Read the regenerated and verified report for the latest investigation."""
+    try:
+        package = case_package(snapshot_id, session)
+        verification = verify_investigation_package(package)
+    except ContractError as error:
+        _audit_reason(session, "investigation_report_verification_failed")
+        raise HTTPException(status_code=409, detail="Investigation report failed verification") from error
+    if expected_run_id is not None and str(expected_run_id) != package["run_id"]:
+        _audit_reason(session, "investigation_run_changed")
+        raise HTTPException(status_code=409, detail="Investigation run changed")
+    if not verification["passed"] or verification["report_verified"] is not True:
+        _audit_reason(session, "investigation_report_verification_failed")
+        raise HTTPException(status_code=409, detail="Investigation report failed verification")
+    return {
+        "snapshot_id": package["snapshot_id"],
+        "run_id": package["run_id"],
+        "package_sha256": package["package_sha256"],
+        "report_markdown": package["report_markdown"],
+        "verification": verification,
+    }

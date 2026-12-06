@@ -6,13 +6,14 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from sentinelflow.benchmark_v2 import run_benchmark_v2
@@ -24,7 +25,7 @@ from sentinelflow.graph import build_graph
 from sentinelflow.ingestion import stage_import
 from sentinelflow.investigation import CASES_PATH
 from sentinelflow.main import create_app
-from sentinelflow.models import SourceImportRow
+from sentinelflow.models import SourceImportBatch, SourceImportRow
 from sentinelflow.packages import _package_digest, export_investigation_package, verify_investigation_package
 from sentinelflow.policy import SkillRequest
 from sentinelflow.reasoner import RecordedMockReasoner, run_investigation
@@ -270,7 +271,17 @@ def test_task25_package_api_routes_and_one_command_demo(postgres_url, tmp_path):
         assert demo_result["verdict"] == "supported"
         assert demo_result["offline_replay_verification"]["passed"] is True
         loaded = json.loads(pkg_file.read_text(encoding="utf-8"))
-        assert verify_investigation_package(loaded)["passed"] is True
+        verification = verify_investigation_package(loaded)
+        assert verification["passed"] and verification["report_verified"]
+        tampered_report = {**loaded, "report_markdown": loaded["report_markdown"] + "\nUnexpected addition"}
+        tampered_report["package_sha256"] = _package_digest(tampered_report)
+        verification = verify_investigation_package(tampered_report)
+        assert verification["digest_verified"] and not verification["report_verified"] and not verification["passed"]
+        legacy = {key: value for key, value in loaded.items() if key != "budget"}
+        legacy["schema_version"] = "1.1.0"
+        legacy["package_sha256"] = _package_digest(legacy)
+        assert verify_investigation_package(legacy)["passed"]
+        assert verify_investigation_package(legacy)["report_verified"] is None
         tampered = {**loaded, "case_id": "tampered-case"}
         assert verify_investigation_package(tampered)["digest_verified"] is False
         tampered = deepcopy(loaded)
@@ -287,24 +298,50 @@ def test_task25_package_api_routes_and_one_command_demo(postgres_url, tmp_path):
         tampered["package_sha256"] = _package_digest(tampered)
         assert not verify_investigation_package(tampered)["run_links_verified"]
 
+        report_file = tmp_path / "report.md"
+        report_file.write_bytes(loaded["report_markdown"].encode("utf-8"))
         offline = subprocess.run(
             [sys.executable, "-m", "sentinelflow.cli", "verify-package", str(pkg_file),
-             "--expected-snapshot-sha256", loaded["snapshot_sha256"]],
+             "--report", str(report_file), "--expected-snapshot-sha256", loaded["snapshot_sha256"]],
             env={**os.environ, "SENTINELFLOW_DATABASE_URL": "invalid-no-database"},
             capture_output=True, text=True, check=True,
         )
-        assert json.loads(offline.stdout)["passed"]
+        assert json.loads(offline.stdout)["matches_report_file"]
 
         snap_id = demo_result["snapshot_id"]
         with TestClient(create_app(postgres_url), base_url="http://localhost") as client:
-            for suffix in ("hypotheses", "claims", "sufficiency", "package"):
+            for suffix in ("hypotheses", "claims", "sufficiency", "analysis", "package", "report"):
                 resp = client.get(f"{CASES_PATH}/{snap_id}/{suffix}")
                 assert resp.status_code == 200
                 assert resp.headers["Cache-Control"] == "no-store"
             assert client.get(f"{CASES_PATH}/{snap_id}/sufficiency").json()["verdict"] == "supported"
             assert client.get(f"{CASES_PATH}/{snap_id}/package").json()["package_sha256"] == demo_result["package_sha256"]
+            analysis = client.get(f"{CASES_PATH}/{snap_id}/analysis").json()
+            report = client.get(f"{CASES_PATH}/{snap_id}/report", params={"expected_run_id": analysis["run_id"]}).json()
+            assert report["verification"]["report_verified"] and report["run_id"] == demo_result["run_id"]
+            assert client.get(f"{CASES_PATH}/{snap_id}/report", params={"expected_run_id": uuid4()}).status_code == 409
+            page = client.get("/analyst")
+            assert page.status_code == 200 and "script-src 'self'" in page.headers["Content-Security-Policy"]
+            assert client.get("/analyst/assets/console.js").status_code == 200
     finally:
         engine.dispose()
+
+
+def test_demo_repeat_reuses_frozen_inputs_even_with_concurrent_calls(sessions):
+    def replay():
+        with sessions.begin() as session:
+            return run_demo(session)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = list(pool.map(lambda _: replay(), range(2)))
+    third = replay()
+    assert len({result["run_id"] for result in (first, second, third)}) == 3
+    assert len({result["snapshot_id"] for result in (first, second, third)}) == 1
+    assert all(result["verdict"] == "supported" and result["offline_replay_verification"]["report_verified"]
+               for result in (first, second, third))
+    with sessions() as session:
+        count = session.scalar(select(func.count()).select_from(SourceImportBatch))
+    assert count == 2
 
 
 @pytest.mark.parametrize(("smtp_changes", "gap"), [

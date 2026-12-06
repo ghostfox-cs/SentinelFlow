@@ -14,6 +14,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.staticfiles import StaticFiles
 
 from sentinelflow import __version__, lab
 from sentinelflow.contracts import ROOT
@@ -102,6 +103,21 @@ def create_app(url: str | None = None) -> FastAPI:
                              if host.strip() and "*" not in host)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
     app.include_router(investigation_router)
+
+    app.mount("/analyst/assets", StaticFiles(directory=Path(__file__).parent / "analyst_assets"), name="analyst-assets")
+
+    @app.get("/analyst", response_class=HTMLResponse)
+    def analyst_console():
+        html = (Path(__file__).parent / "templates/analyst.html").read_text(encoding="utf-8")
+        return HTMLResponse(html, headers={
+            "Content-Security-Policy": (
+                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                "form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+            ),
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        })
 
     @app.get("/health")
     def health():

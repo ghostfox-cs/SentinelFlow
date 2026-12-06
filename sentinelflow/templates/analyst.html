@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SentinelFlow · 调查工作台</title>
+  <link rel="stylesheet" href="/analyst/assets/console.css">
+  <script src="/analyst/assets/console.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>SentinelFlow<span class="divider"></span><span class="brand-subtitle">Analyst Console</span></div>
+    <a href="/lab">演练实验室 <span aria-hidden="true">↗</span></a>
+  </header>
+
+  <main class="shell">
+    <section class="heading">
+      <div><h1>调查工作台</h1><p>按冻结快照核对结论、时间线与证据引用。</p></div>
+      <button id="reload" class="secondary" type="button">刷新案件</button>
+    </section>
+    <section id="authentication" class="auth panel" aria-label="调查访问令牌" hidden>
+      <label for="token">访问令牌</label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false">
+      <button id="connect" type="button">连接</button>
+    </section>
+    <p id="notice" class="notice" role="status" hidden></p>
+
+    <div class="workspace">
+      <aside class="panel cases" aria-labelledby="case-label">
+        <div class="panel-head"><h2 id="case-label">案件快照</h2></div>
+        <nav id="cases" aria-label="案件快照"></nav>
+        <button id="more-cases" class="secondary" type="button" hidden>加载更多</button>
+      </aside>
+
+      <div id="case-view" class="case-view" hidden>
+        <section class="panel case-overview" aria-label="案件结论">
+          <div class="case-header">
+            <div><h2 id="case-title"></h2><p id="snapshot-label" class="mono"></p></div>
+            <span id="verdict" class="verdict">未调查</span>
+          </div>
+          <dl id="facts" class="facts"></dl>
+          <p id="gaps" class="gap-note" hidden></p>
+        </section>
+
+        <div class="detail-grid">
+          <div class="detail-main">
+            <section class="panel" aria-labelledby="timeline-label">
+              <div class="panel-head timeline-heading">
+                <h2 id="timeline-label">事件时间线 <span>UTC</span></h2>
+                <div class="pagination">
+                  <button id="previous" class="secondary small" type="button">上一页</button>
+                  <button id="next" class="secondary small" type="button">下一页</button>
+                </div>
+              </div>
+              <div class="table-wrap"><table>
+                <thead><tr><th scope="col">发生时间</th><th scope="col">事件</th><th scope="col">来源</th><th scope="col">引用</th></tr></thead>
+                <tbody id="timeline"></tbody>
+              </table></div>
+            </section>
+            <section class="panel" aria-labelledby="claims-label">
+              <div class="panel-head"><h2 id="claims-label">调查主张</h2></div>
+              <ul id="claims" class="claims"></ul>
+            </section>
+            <section class="panel" aria-labelledby="report-label">
+              <div class="panel-head report-head">
+                <h2 id="report-label">调查报告</h2>
+                <button id="verify-report" type="button">验证并查看</button>
+              </div>
+              <div id="report-content" class="report-content" hidden>
+                <p id="report-status" role="status"></p>
+                <pre id="report-text"></pre>
+              </div>
+            </section>
+          </div>
+
+          <section class="panel evidence" aria-labelledby="evidence-label">
+            <div class="panel-head"><h2 id="evidence-label">证据核对</h2></div>
+            <div id="evidence" class="evidence-body" aria-live="polite">选择时间线事件或主张引用。</div>
+          </section>
+        </div>
+      </div>
+
+      <section id="empty" class="panel empty"><h2>选择一个案件快照</h2><p>运行离线 Demo 后，此处会显示冻结的调查结果。</p></section>
+    </div>
+  </main>
+</body>
+</html>

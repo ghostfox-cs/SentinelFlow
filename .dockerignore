@@ -8,3 +8,4 @@ acceptance-output
 release-output
 *.token
 investigation-accounts.json
+demo-output

@@ -102,6 +102,7 @@ def main() -> int:
         lookup.set_defaults(lookup=query, not_found=error)
     verify_package = commands.add_parser("verify-package", help="Verify an investigation package offline")
     verify_package.add_argument("file", type=Path)
+    verify_package.add_argument("--report", type=Path, help="Compare a standalone Markdown report with the package")
     verify_package.add_argument("--expected-snapshot-sha256")
     investigate = commands.add_parser("investigate", help="Run a Phase 2 competing-hypothesis investigation on a snapshot")
     investigate.add_argument("snapshot_id", type=UUID)
@@ -136,6 +137,10 @@ def main() -> int:
         try:
             package = json.loads(args.file.read_bytes())
             result = verify_investigation_package(package, expected_snapshot_sha256=args.expected_snapshot_sha256)
+            if args.report is not None:
+                matches = args.report.read_bytes() == package["report_markdown"].encode("utf-8")
+                result["matches_report_file"] = matches
+                result["passed"] = result["passed"] and result["report_verified"] is True and matches
         except (OSError, ValueError) as error:
             parser.exit(2, f"{error}\n")
         print(json.dumps(result, indent=2))

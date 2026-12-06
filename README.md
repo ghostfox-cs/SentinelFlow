@@ -20,7 +20,31 @@ python -m sentinelflow.cli verify-package investigation.json
 python -m sentinelflow.cli verify-package investigation.json --expected-snapshot-sha256 <trusted_sha256>
 ```
 
-调查包 1.1 包含冻结 Snapshot、Timeline 和证据索引。离线验证会复算包摘要与快照摘要，并校验调查对象的引用关系。执行调查时会按冻结摘要重新核验原始遥测字节，包中保留摘要和引用。可传入从可信渠道获得的快照摘要来确认包引用的是预期快照。旧版 1.0 包只能核对外层摘要。
+调查包 1.2 包含冻结 Snapshot、Timeline 和证据索引。离线验证会复算包摘要与快照摘要、核对调查对象的引用关系，并按结构化结论重新生成 Markdown。执行调查时会按冻结摘要重新核验原始遥测字节，包中保留摘要和引用。可传入从可信渠道获得的快照摘要来确认包引用的是预期快照。旧版 1.0 包只能核对外层摘要。
+
+## 一键钓鱼调查 Demo
+
+使用 Docker Compose，在仓库根目录的 Bash 或 Windows Git Bash 执行。
+
+```bash
+bash scripts/run-phishing-demo.sh
+```
+
+命令启动本地服务并运行内置合成调查。每次成功运行会在 `demo-output/phishing-demo.*` 下生成独立的调查包 `investigation.json`、报告 `investigation.md` 和验证摘要 `verification.json`。同一数据库中重复运行会复用同一批合成证据，追加一轮可审计的调查。使用同一版本时，两轮指向同一个冻结快照。
+
+已经启动 Compose 时，在 Windows CMD 或其他终端可直接执行以下单条命令。
+
+```bash
+docker compose exec -T app python -m sentinelflow.demo --package-out /tmp/investigation.json --report-out /tmp/investigation.md
+```
+
+使用已迁移的本地 PostgreSQL 时，也可运行 `python -m sentinelflow.demo --package-out investigation.json --report-out investigation.md`。脱离数据库核对两个导出文件时执行以下命令，可额外传入可信的 `--expected-snapshot-sha256`。
+
+```bash
+python -m sentinelflow.cli verify-package investigation.json --report investigation.md
+```
+
+打开[调查工作台](http://127.0.0.1:8000/analyst)，选择 `phishing-demo` 快照。时间线与主张的引用按钮可查看来源及当前证据完整性。报告验证通过后可查看 Markdown 文本。受控模式使用现有调查 API 令牌和案件授权，令牌保存在当次页面的内存里。
 
 ## 研发路线图
 
