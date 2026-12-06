@@ -86,12 +86,15 @@ def build_snapshot_inputs(session: Session, graph, batch_ids, previous, resolved
     for batch in batches:
         if any(binding.get("status") == "pending" for binding in batch.source_bindings or []):
             graph["review"].append({"reason": "historical_source_identity_pending", "batch_id": str(batch.id)})
+    parser_versions = {"psl": "1.0.0", "wazuh": "1.0.0"}
+    if any(batch.connector == "network_sensor" for batch in batches):
+        parser_versions["network_sensor"] = "1.0.0"
     manifest = {
         "batches": [{"batch_id": str(batch.id), "connector": batch.connector,
                      "source_bindings": batch.source_bindings} for batch in batches],
         "selected_event_ids": [item["event_id"] for item in timeline],
         "canonical_event_digests": canonical_digests,
-        "parser_versions": {"psl": "1.0.0", "wazuh": "1.0.0"},
+        "parser_versions": parser_versions,
         "rule_version": graph["graph_version"], "code_sha": code_revision(),
         "source_registry_version": "1.0.0",
         "scenario_sha256": graph["scenario"]["sha256"] if graph["scenario"] else None,

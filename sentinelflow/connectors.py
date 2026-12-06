@@ -1,4 +1,4 @@
-"""Validate source records at the PSL and Wazuh/Sysmon ingestion boundary."""
+"""Validate producer records at the ingestion boundary."""
 
 import re
 from dataclasses import dataclass
@@ -161,3 +161,23 @@ def validate_otrf_sysmon(record: dict) -> SourceIdentity:
             _check_ip(record, f"{side}Ip")
             _check_uint(record, f"{side}Port", 65535)
     return SourceIdentity(event_id, hostname, event_type)
+
+
+def validate_network_sensor(record: dict) -> SourceIdentity:
+    """Validate a detector alert on a single observed network flow."""
+    event_id = _text(record, "event_id", 512)
+    sensor = _text(record, "sensor_id", 256)
+    _text(record, "signature_id", 256)
+    _check_time(record, "occurred_at", ALERT_TIME, "a date-time with an explicit UTC offset")
+    fields = {
+        "protocol": {"tcp", "udp"},
+        "confidence": {"low", "medium", "high"},
+        "verdict": {"benign", "suspicious", "malicious"},
+    }
+    for key, allowed in fields.items():
+        if _text(record, key) not in allowed:
+            raise RejectedRow("invalid_network_sensor_event", f"{key} must be one of {', '.join(sorted(allowed))}")
+    for side in ("source", "destination"):
+        _check_ip(record, f"{side}_ip")
+        _check_uint(record, f"{side}_port", 65535)
+    return SourceIdentity(event_id, sensor, "network.alert")

@@ -310,3 +310,42 @@ are sent. Audit failures return a private 503 response. Access records contain
 the account name, action, normalized target, result, timestamp, and request ID.
 The deployment disables access logs and only trusts the direct network peer
 for anonymous throttling. The operator and API database roles can be separate.
+
+## Independent network corroboration for OTRF endpoints
+
+After migration 0015, a registered `network_sensor` can supply a detector's
+observations of network traffic collected independently of the endpoint Sysmon
+feed. Register both producers with the same scope and tenant. The sensor
+producer and instance labels must match its `sensor_id`. Only register a
+sensor as independent when its alerts come from its own network observations.
+
+The connector accepts one alert object per JSONL line. Each line carries the
+sensor's event ID, UTC or offset timestamp, signature ID, directional network
+five-tuple, verdict and confidence. This example uses synthetic data.
+
+```json
+{"event_id":"alert-1","sensor_id":"lab-ids","signature_id":"synthetic-malicious-traffic","occurred_at":"2026-12-05T10:00:04Z","protocol":"tcp","source_ip":"192.0.2.50","source_port":49152,"destination_ip":"198.51.100.20","destination_port":443,"verdict":"malicious","confidence":"high"}
+```
+
+Protocols are `tcp` and `udp`. Verdicts are `benign`, `suspicious` and
+`malicious`. Confidence is `low`, `medium` or `high`.
+
+```bash
+python -m alembic upgrade head
+python -m sentinelflow.cli source-register otrf_sysmon lab-scope lab-host.example.invalid lab-host.example.invalid --tenant lab --actor operator --reason "Verified endpoint exporter"
+python -m sentinelflow.cli source-register network_sensor lab-scope lab-ids lab-ids --tenant lab --actor operator --reason "Verified independent network detector"
+python -m sentinelflow.cli ingest-otrf_sysmon endpoint.jsonl --scope lab-scope --source-instance <endpoint-instance-id>
+python -m sentinelflow.cli ingest-network_sensor alerts.jsonl --scope lab-scope --source-instance <sensor-instance-id>
+python -m sentinelflow.cli build-graph <endpoint-batch-id> <sensor-batch-id>
+python -m sentinelflow.cli investigate <snapshot-id>
+```
+
+Only a verified high-confidence malicious alert can corroborate the endpoint.
+It must match exactly one Sysmon flow in the same tenant and scope, using
+the directional five-tuple and a time difference of at most five seconds.
+The flow must originate from an explicitly outbound event and match one
+verified start for the same source instance, host and process GUID in the
+preceding five minutes. The derived claim cites the process start, the
+connection and the sensor alert. The frozen benchmark Scranton slice has
+Sysmon events only and retains `needs_verification` with
+`independent_corroboration_unobserved`.

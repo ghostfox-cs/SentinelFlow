@@ -122,6 +122,7 @@ def verify_investigation_evidence(session: Session, snapshot: dict, timeline: li
     return {
         "evidence_integrity": outcomes,
         "canonical_failures": canonical_failures,
+        "verified_payloads": payloads,
         "security_signals": timeline_signals(payloads),
         "conflict_evidence_refs": sorted(ref for ref, item in entries.items() if item["disposition"] == "conflict"),
     }
@@ -142,7 +143,9 @@ def timeline_signals(payloads):
         "scanner_evidence_refs": sorted(scanners),
         "suspicious_process_refs": sorted(suspicious),
         "benign_only_endpoint": bool(payloads) and not suspicious and not any(
-            item["event_type"].startswith("email.") for item in payloads.values()
+            item["event_type"].startswith("email.")
+            or (item["event_type"] == "network.alert" and item["attributes"]["verdict"] != "benign")
+            for item in payloads.values()
         ),
     }
 

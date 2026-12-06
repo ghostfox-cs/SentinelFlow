@@ -138,6 +138,21 @@ def _otrf_sysmon(record: dict, native_type: str) -> tuple[dict, str]:
     return mapping, _utc(record["UtcTime"], sysmon=True)
 
 
+def _network_sensor(record: dict) -> tuple[dict, str]:
+    attributes = {key: record[key] for key in ("protocol", "signature_id", "confidence", "verdict")}
+    for side in ("source", "destination"):
+        attributes[f"{side}_ip"] = str(ip_address(record[f"{side}_ip"]))
+        attributes[f"{side}_port"] = _unsigned(record[f"{side}_port"])
+    return {
+        "event_kind": "telemetry",
+        "event_category": "alert",
+        "event_type": "network.alert",
+        "event_action": "network_detection",
+        "event_outcome": "unknown",
+        "attributes": attributes,
+    }, _utc(record["occurred_at"])
+
+
 def source_event_uuid(
     connector: str, identity: SourceIdentity, record: dict, binding: dict | None = None,
 ) -> UUID:
@@ -163,6 +178,14 @@ def normalize_event(
             "source_id": identity.instance_id,
             "source_type": "sysmon",
             "source_name": f"OTRF Sysmon ({identity.instance_id})",
+            "source_instance_id": identity.instance_id,
+        }
+    elif connector == "network_sensor":
+        fields, occurred_at = _network_sensor(record)
+        source = {
+            "source_id": identity.instance_id,
+            "source_type": "network_sensor",
+            "source_name": identity.instance_id,
             "source_instance_id": identity.instance_id,
         }
     else:

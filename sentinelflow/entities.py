@@ -219,7 +219,8 @@ def _scenario_observations(
 def _review_collisions(entities: dict[str, dict], review: list[dict]) -> None:
     groups = defaultdict(set)
     for entity in entities.values():
-        if entity["entity_type"] == "ip":
+        # A sensor records flow participants without asserting an endpoint identity.
+        if entity["entity_type"] == "ip" and entity["scope"].get("source_type") != "network_sensor":
             groups["shared_ip", entity["native_id"]].add(entity["entity_id"])
         elif entity["entity_type"] == "user":
             for name in entity["observed_names"]:
@@ -294,6 +295,12 @@ def resolve_entities(
                 observations = _psl_observations(attributes, scope)
             elif batch.connector == "otrf_sysmon":
                 observations = _otrf_sysmon_observations(attributes, scope, raw, event_id, review)
+            elif batch.connector == "network_sensor":
+                observations = [
+                    Observation("ip", attributes[f"{side}_ip"], scope, side,
+                                transport=(attributes["protocol"], attributes[f"{side}_port"]))
+                    for side in ("source", "destination")
+                ]
             else:
                 observations = _wazuh_observations(attributes, scope, raw, event_id, review)
 
