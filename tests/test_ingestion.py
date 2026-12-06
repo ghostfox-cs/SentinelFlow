@@ -235,23 +235,37 @@ def test_reimport_and_conflict_preserve_first_event_and_both_payloads(postgres_u
         engine.dispose()
 
 
-def test_heuristic_link_access_stays_unconfirmed_in_canonical_event(postgres_url, tmp_path):
+def test_psl_link_classification_and_method_survive_ingest_and_export(postgres_url, tmp_path):
     _, access, _ = _read_rows(REFERENCE_CASE / "psl.jsonl")
-    access["interaction"].update(
-        access_classification="suspected_automated", classification_method="heuristic",
-    )
-    source = tmp_path / "access.jsonl"
-    source.write_bytes(json_line(access))
+    valid_pairs = [
+        ("unknown", "not_assessed"),
+        ("unknown", "heuristic"),
+        ("suspected_automated", "heuristic"),
+        ("human_interaction_unverified", "heuristic"),
+        ("human_confirmed", "explicit_user_confirmation"),
+    ]
+    rows = [
+        {**access, "event_id": str(uuid4()), "interaction": {
+            **access["interaction"], "access_classification": classification, "classification_method": method,
+        }}
+        for classification, method in [*valid_pairs, ("human_confirmed", "heuristic")]
+    ]
+    source = tmp_path / "link-access.jsonl"
+    source.write_bytes(b"".join(json_line(row) for row in rows))
     result = _cli(postgres_url, "ingest-psl", source)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 1, result.stderr
     batch = json.loads(result.stdout)
+    assert (batch["accepted"], batch["rejected"]) == (5, 1)
+    assert batch["records"][-1]["error_code"] == "invalid_psl_event"
+
     exported = _cli(postgres_url, "export-canonical", batch["batch_id"])
     assert exported.returncode == 0, exported.stderr
-    canonical = json.loads(exported.stdout)
-    assert canonical["event_type"] == "email.link_accessed"
-    assert canonical["event_outcome"] == "unknown"
-    assert canonical["attributes"]["access_classification"] == "unknown"
-    assert canonical["attributes"]["classification_method"] == "not_assessed"
+    canonical = [json.loads(line) for line in exported.stdout.splitlines()]
+    assert all(row["event_type"] == "email.link_accessed" and row["event_outcome"] == "unknown" for row in canonical)
+    assert [
+        (row["attributes"]["access_classification"], row["attributes"]["classification_method"])
+        for row in canonical
+    ] == valid_pairs
 
 
 def test_concurrent_batches_deduplicate_overlapping_events(postgres_url):

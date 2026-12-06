@@ -199,13 +199,18 @@ def _review_collisions(entities: dict[str, dict], review: list[dict]) -> None:
             review.append({"reason": reason, "value": value, "entity_ids": sorted(ids)})
 
 
-def _review_nearby_events(timeline: list[tuple[datetime, str, str]], review: list[dict]) -> None:
-    for (first, first_id, first_scope), (second, second_id, second_scope) in pairwise(sorted(timeline)):
+def _review_nearby_events(timeline: list[tuple[datetime, str, str, str]], review: list[dict]) -> None:
+    for left, right in pairwise(sorted(timeline)):
+        first, first_id, first_scope, first_ref = left
+        second, second_id, second_scope, second_ref = right
         if first_scope != second_scope and second - first <= REVIEW_WINDOW:
             review.append({
                 "reason": "nearby_cross_source_events",
                 "event_ids": [first_id, second_id],
+                "evidence_refs": [first_ref, second_ref],
                 "seconds_apart": (second - first).total_seconds(),
+                "window_seconds": int(REVIEW_WINDOW.total_seconds()),
+                "causality_asserted": False,
             })
 
 
@@ -281,7 +286,10 @@ def resolve_entities(
                     matches.append((event, reference["entity_id"]))
 
             if occurrence is not None:
-                timeline.append((datetime.fromisoformat(occurrence), event_id, _stable_id("scope", scope)))
+                timeline.append((
+                    datetime.fromisoformat(occurrence), event_id, _stable_id("scope", scope),
+                    event["source_evidence"]["evidence_ref"],
+                ))
 
     if scenario:
         _scenario_observations(scenario, matches, entities, review)

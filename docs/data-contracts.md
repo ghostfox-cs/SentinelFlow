@@ -24,7 +24,7 @@ The [Canonical Event](../schemas/v1/canonical-event.schema.json) and [Phishing S
 
 Copy the source ID, type and instance ID. Map PSL `occurred_at` to canonical `time.event_time` with quality `source_reported`. Use pseudonymous campaign, participant, message, delivery, interaction and report identifiers. Normalize only fields safe for the canonical envelope. Keep other fields in access-controlled raw storage and record a warning.
 
-Submission is an observation of handoff to the test inbox or sink. When present, SMTP acceptance codes are 2xx and rejection codes are 4xx or 5xx. Link access records a request, which can come from a scanner, preview service or browser. Keep its classification `unknown` unless the user explicitly confirms the interaction. Store opaque link references and exclude raw tokens and authentication material.
+Submission is an observation of handoff to the test inbox or sink. When present, SMTP acceptance codes are 2xx and rejection codes are 4xx or 5xx. Link access records a request, which can come from a scanner, preview service or browser. Preserve the producer's validated classification and method together. `unknown / not_assessed` means no assessment took place, while `unknown / heuristic` means a heuristic ran without reaching a conclusion. A heuristic may indicate suspected automation or unverified human interaction. Only explicit user confirmation can yield `human_confirmed`. Store opaque link references and exclude raw tokens and authentication material.
 
 ## Evidence and relationships
 
@@ -36,7 +36,6 @@ Submission is an observation of handoff to the test inbox or sink. When present,
 |---|---|
 | `direct_observation` | Evidence explicitly recording the relationship or action |
 | `derived` | Documented method and version with all input evidence IDs |
-| `temporal_association` | An explicit proximity window and source references |
 
 Verification uses `supported`, `contradicted`, `unknown` or `not_assessed`. A future probability score requires a documented calibration method and population. Shared identifiers and temporal proximity alone leave identity and causality unresolved. Negative findings require a search scope, time window, source and coverage assessment.
 
@@ -100,7 +99,7 @@ Source scopes include the source type and tenant when present. Entity and scope 
 
 With `--scenario`, a URL is recognized when the scenario message ID and opaque link reference match exactly one scoped PSL email across the selected batches. The URL cites the SHA-256 of the scenario bytes. An unmatched or ambiguous lookup produces a review entry. The resolver takes the URL from the local scenario file.
 
-The resolver keeps host and account identities scoped even when they share an address or name. A Windows record with a name and no usable SID produces an unresolved account observation for that event. Matching IPs, matching short account names, and adjacent observations from different source scopes within 60 seconds produce review entries. These entries list the review reason and the relevant observations.
+The resolver keeps host and account identities scoped even when they share an address or name. A Windows record with a name and no usable SID produces an unresolved account observation for that event. Matching IPs, matching short account names, and adjacent observations from different source scopes within 60 seconds produce review entries. Temporal review entries list the two source evidence references, elapsed seconds and the 60-second window, with `causality_asserted=false`. Temporal proximity does not produce a graph edge.
 
 ## Evidence graph snapshots
 
@@ -141,7 +140,7 @@ The [benchmark directory](../fixtures/benchmark/v0.1/) contains twelve synthetic
 
 Run `python -m sentinelflow.benchmark` with a PostgreSQL connection whose role can create schemas. Each case is migrated and replayed in a new schema. The revision's normal connectors, source verification and graph builder produce the observations. For the integrity case, the runner adjusts a captured byte row in that case's temporary schema to test mismatch handling.
 
-Entity keys combine entity type, native ID and the full identity scope. Relationships are matched by directed endpoint keys and relationship type. The runner separately checks edge basis, rule metadata, attributes and source references. It counts TP, FP and FN using observation multiplicity. Precision and recall use TP divided by TP + FP and TP + FN respectively. Aggregate scores sum counts before computing ratios. An empty denominator is reported as `null`. Empty predictions fail the G3 check.
+Entity keys combine entity type, native ID and the full identity scope. Relationships are matched by directed endpoint keys and relationship type. The runner separately checks edge basis, rule metadata, attributes and source references. The independently locked `expected-findings.json` labels the full gap and review findings for all twelve cases and corrects the scanner's canonical classification expectation. The original inputs and lock are unchanged. Findings match on category, reason, scoped subjects and exact evidence references, alongside any rule details. The report records missing, unexpected and duplicate findings. It counts TP, FP and FN using observation multiplicity. Precision and recall use TP divided by TP + FP and TP + FN respectively. Aggregate scores sum counts before computing ratios. An empty denominator is reported as `null`. Empty predictions fail the G3 check.
 
 G3 requires entity and relationship Precision of at least 95%, complete reference-case relationship recall, and 100% verified evidence coverage of confirmed edges. The report also checks per-case labels and diagnostics, duplicate identities and source integrity. The altered-source case expects one verification failure while retaining the source link and excluding the affected relationship.
 

@@ -54,3 +54,34 @@ def test_layered_benchmark_is_reproducible_across_isolated_schemas(postgres_url)
     baseline, hardening = first["layers"]["0.1"], first["layers"]["0.1.1"]
     assert baseline["summary"]["edge_evidence"] == {"verified": 76, "denominator": 76, "ratio": 1.0}
     assert hardening["summary"]["checks"]["fp"] == hardening["summary"]["checks"]["fn"] == 0
+    findings = baseline["summary"]["findings"]
+    assert findings["tp"] == 36
+    assert (findings["fp"], findings["fn"], findings["duplicates"]) == (0, 0, 0)
+
+
+def test_finding_scores_require_exact_evidence_and_penalize_duplicates():
+    from sentinelflow import benchmark
+
+    gap = {"reason": "scenario_link_unmatched", "evidence_refs": ["scenario"]}
+    review = {"reason": "nearby_cross_source_events", "event_ids": ["submit", "process"],
+              "evidence_refs": ["submit", "process"]}
+    expected = {"gaps": [gap], "review": [review]}
+    observed = {
+        "gaps": [gap, gap, {"reason": "unexpected"}],
+        "review": [{**review, "event_ids": ["process", "submit"], "evidence_refs": ["submit", "wrong"]}],
+    }
+    diagnostics = []
+    score = benchmark._score_findings(expected, observed, {}, diagnostics)
+    assert (score["tp"], score["fp"], score["fn"], score["duplicates"]) == (1, 3, 1, 1)
+    assert diagnostics[0]["missing"][0]["category"] == "review"
+    assert diagnostics[0]["missing"][0]["finding"]["evidence_refs"] == ["process", "submit"]
+    assert diagnostics[0]["duplicates"][0]["category"] == "gaps"
+
+    diagnostics.clear()
+    observed = {"gaps": [gap], "review": [{"reason": review["reason"], "event_ids": ["E2", "E1"],
+                                        "evidence_refs": ["R2", "R1"]}]}
+    score = benchmark._score_findings(
+        expected, observed, {"E1": "submit", "E2": "process", "R1": "submit", "R2": "process"}, diagnostics,
+    )
+    assert (score["tp"], score["fp"], score["fn"], score["duplicates"]) == (2, 0, 0, 0)
+    assert not diagnostics

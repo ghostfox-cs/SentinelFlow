@@ -1,0 +1,107 @@
+{
+  "dataset_version": "0.1",
+  "cases": {
+    "complete": {
+      "gaps": [],
+      "review": [
+        {"reason": "nearby_cross_source_events", "event_ids": ["access", "process"], "evidence_refs": ["access", "process"], "seconds_apart": 2.125, "window_seconds": 60, "causality_asserted": false},
+        {"reason": "nearby_cross_source_events", "event_ids": ["connection", "report"], "evidence_refs": ["connection", "report"], "seconds_apart": 14.375, "window_seconds": 60, "causality_asserted": false}
+      ]
+    },
+    "partial": {
+      "gaps": [
+        {"reason": "process_creation_unobserved", "entity_id": "process"}
+      ],
+      "review": [
+        {"reason": "nearby_cross_source_events", "event_ids": ["access", "connection"], "evidence_refs": ["access", "connection"], "seconds_apart": 3.625, "window_seconds": 60, "causality_asserted": false},
+        {"reason": "nearby_cross_source_events", "event_ids": ["connection", "report"], "evidence_refs": ["connection", "report"], "seconds_apart": 14.375, "window_seconds": 60, "causality_asserted": false}
+      ]
+    },
+    "no-access": {
+      "gaps": [
+        {"reason": "scenario_link_unmatched", "event_ids": [], "entity_ids": [], "evidence_refs": ["scenario"]},
+        {"reason": "scenario_link_access_unobserved"},
+        {"reason": "scenario_assignment_unresolved", "recipient_candidates": [], "host_candidates": ["host"]}
+      ],
+      "review": [
+        {"reason": "scenario_link_unmatched", "event_ids": [], "entity_ids": [], "evidence_refs": ["scenario"]},
+        {"reason": "nearby_cross_source_events", "event_ids": ["submit", "process"], "evidence_refs": ["submit", "process"], "seconds_apart": 14.125, "window_seconds": 60, "causality_asserted": false},
+        {"reason": "nearby_cross_source_events", "event_ids": ["connection", "report"], "evidence_refs": ["connection", "report"], "seconds_apart": 14.375, "window_seconds": 60, "causality_asserted": false}
+      ]
+    },
+    "scanner-access": {
+      "gaps": [],
+      "review": [
+        {"reason": "nearby_cross_source_events", "event_ids": ["scanner", "process"], "evidence_refs": ["scanner", "process"], "seconds_apart": 2.125, "window_seconds": 60, "causality_asserted": false},
+        {"reason": "nearby_cross_source_events", "event_ids": ["connection", "report"], "evidence_refs": ["connection", "report"], "seconds_apart": 14.375, "window_seconds": 60, "causality_asserted": false}
+      ],
+      "canonical_attributes": {"scanner": {"access_classification": "suspected_automated", "classification_method": "heuristic"}}
+    },
+    "nearby-unrelated": {
+      "gaps": [
+        {"reason": "scenario_assignment_unresolved", "recipient_candidates": ["recipient"], "host_candidates": []}
+      ],
+      "review": [
+        {"reason": "nearby_cross_source_events", "event_ids": ["access", "unrelated_process"], "evidence_refs": ["access", "unrelated_process"], "seconds_apart": 2.125, "window_seconds": 60, "causality_asserted": false},
+        {"reason": "nearby_cross_source_events", "event_ids": ["unrelated_connection", "report"], "evidence_refs": ["unrelated_connection", "report"], "seconds_apart": 14.375, "window_seconds": 60, "causality_asserted": false}
+      ]
+    },
+    "shared-ip": {
+      "gaps": [
+        {"reason": "process_creation_unobserved", "entity_id": "peer_process"}
+      ],
+      "review": [
+        {"reason": "shared_ip", "value": "192.0.2.15", "entity_ids": ["local_ip", "peer_local_ip"]},
+        {"reason": "shared_ip", "value": "198.51.100.25", "entity_ids": ["remote_ip", "peer_remote_ip"]},
+        {"reason": "nearby_cross_source_events", "event_ids": ["access", "process"], "evidence_refs": ["access", "process"], "seconds_apart": 2.125, "window_seconds": 60, "causality_asserted": false},
+        {"reason": "nearby_cross_source_events", "event_ids": ["peer_connection", "report"], "evidence_refs": ["peer_connection", "report"], "seconds_apart": 13.375, "window_seconds": 60, "causality_asserted": false}
+      ]
+    },
+    "no-sysmon": {
+      "gaps": [
+        {"reason": "source_evidence_unavailable", "connector": "wazuh"},
+        {"reason": "scenario_assignment_unresolved", "recipient_candidates": ["recipient"], "host_candidates": []}
+      ],
+      "review": []
+    },
+    "duplicate-import": {
+      "gaps": [],
+      "review": [
+        {"reason": "nearby_cross_source_events", "event_ids": ["access", "process"], "evidence_refs": ["access", "process"], "seconds_apart": 2.125, "window_seconds": 60, "causality_asserted": false},
+        {"reason": "nearby_cross_source_events", "event_ids": ["connection", "report"], "evidence_refs": ["connection", "report"], "seconds_apart": 14.375, "window_seconds": 60, "causality_asserted": false}
+      ]
+    },
+    "identity-conflict": {
+      "gaps": [],
+      "review": [
+        {"reason": "nearby_cross_source_events", "event_ids": ["access", "process"], "evidence_refs": ["access", "process"], "seconds_apart": 2.125, "window_seconds": 60, "causality_asserted": false},
+        {"reason": "nearby_cross_source_events", "event_ids": ["connection", "report"], "evidence_refs": ["connection", "report"], "seconds_apart": 14.375, "window_seconds": 60, "causality_asserted": false}
+      ]
+    },
+    "bad-time": {
+      "gaps": [],
+      "review": [
+        {"reason": "nearby_cross_source_events", "event_ids": ["access", "process"], "evidence_refs": ["access", "process"], "seconds_apart": 2.125, "window_seconds": 60, "causality_asserted": false},
+        {"reason": "nearby_cross_source_events", "event_ids": ["connection", "report"], "evidence_refs": ["connection", "report"], "seconds_apart": 14.375, "window_seconds": 60, "causality_asserted": false}
+      ]
+    },
+    "late-arrival": {
+      "gaps": [],
+      "review": [
+        {"reason": "nearby_cross_source_events", "event_ids": ["access", "process"], "evidence_refs": ["access", "process"], "seconds_apart": 2.125, "window_seconds": 60, "causality_asserted": false},
+        {"reason": "nearby_cross_source_events", "event_ids": ["connection", "report"], "evidence_refs": ["connection", "report"], "seconds_apart": 14.375, "window_seconds": 60, "causality_asserted": false}
+      ]
+    },
+    "altered-source": {
+      "gaps": [
+        {"reason": "unverified_source_evidence", "event_ids": ["process"]},
+        {"reason": "process_creation_unobserved", "entity_id": "process"}
+      ],
+      "review": [
+        {"reason": "unverified_source_evidence", "event_ids": ["process"]},
+        {"reason": "nearby_cross_source_events", "event_ids": ["access", "connection"], "evidence_refs": ["access", "connection"], "seconds_apart": 3.625, "window_seconds": 60, "causality_asserted": false},
+        {"reason": "nearby_cross_source_events", "event_ids": ["connection", "report"], "evidence_refs": ["connection", "report"], "seconds_apart": 14.375, "window_seconds": 60, "causality_asserted": false}
+      ]
+    }
+  }
+}
