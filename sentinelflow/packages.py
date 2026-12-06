@@ -58,13 +58,13 @@ def _render_markdown(snapshot: dict, run: dict) -> str:
     return "\n".join(lines)
 
 
-def export_investigation_package(session: Session, snapshot_id: UUID) -> dict | None:
+def export_investigation_package(session: Session, snapshot_id: UUID, *, run_id: UUID | None = None) -> dict | None:
     """Export the frozen investigation with an independently recomputable checksum."""
     frozen = export_snapshot(session, snapshot_id)
     if frozen is None:
         return None
     snapshot = frozen["snapshot"]
-    run = latest_investigation(session, snapshot_id)
+    run = latest_investigation(session, snapshot_id, run_id=run_id)
     if run is None:
         return None
     body = {
@@ -116,7 +116,7 @@ def _verify_frozen_snapshot(package):
     )
 
 
-def _verify_run_links(package):
+def _verify_run_links(package, *, require_sufficiency_gate):
     run_id, snapshot_id = package["run_id"], package["snapshot_id"]
     sufficiency = package["sufficiency"]
     validate_event("sufficiency", sufficiency)
@@ -146,7 +146,9 @@ def _verify_run_links(package):
         if set(sufficiency[f"{claim_type}_claim_ids"]) != expected:
             return False
     if sufficiency["verdict"] == "supported":
-        return target["status"] == "supported" and all(sufficiency["checklist"].values())
+        return target["status"] == "supported" and (
+            not require_sufficiency_gate or all(sufficiency["checklist"].values())
+        )
     return target["status"] in {
         "needs_verification": {"inconclusive"},
         "not_supported_by_current_evidence": {"refuted", "withdrawn"},
@@ -173,6 +175,10 @@ def _verify_report(package: dict) -> bool:
 
 def verify_investigation_package(package: dict, *, expected_snapshot_sha256: str | None = None) -> dict:
     """Verify package and frozen snapshot content offline, with an optional trusted snapshot digest."""
+    return _verify_package(package, expected_snapshot_sha256=expected_snapshot_sha256)
+
+
+def _verify_package(package: dict, *, expected_snapshot_sha256: str | None, require_sufficiency_gate: bool = True) -> dict:
     validate_event("package", package)
     digest_ok = package["package_sha256"] == _package_digest(package)
     result = {
@@ -197,7 +203,7 @@ def verify_investigation_package(package: dict, *, expected_snapshot_sha256: str
                 verifier.verify_claim(claim)
             except UngroundedClaimError as error:
                 result["ungrounded_citations"].append({"claim_id": claim["claim_id"], "reason": str(error)})
-        links_ok = _verify_run_links(package)
+        links_ok = _verify_run_links(package, require_sufficiency_gate=require_sufficiency_gate)
         report_ok = _verify_report(package) if package["schema_version"] == "1.2.0" else None
     except (KeyError, TypeError):
         return {**result, "reason": "invalid_snapshot_or_investigation_structure"}

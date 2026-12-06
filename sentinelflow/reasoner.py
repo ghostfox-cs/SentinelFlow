@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -93,6 +94,7 @@ def run_investigation(
     use_competing_hypotheses: bool = True,
     use_sufficiency_gate: bool = True,
     fixed_order: bool = False,
+    capture_replay: bool = False,
 ) -> dict | None:
     """Run a bounded, evidence-grounded Phase 2 investigation over a frozen snapshot."""
     snapshot = graph_snapshot(session, snapshot_id)
@@ -101,24 +103,114 @@ def run_investigation(
     require_frozen_snapshot(snapshot)
     timeline = [details for _, details in timeline_rows(session, snapshot_id)]
     observations = verify_investigation_evidence(session, snapshot, timeline)
+    active_reasoner = reasoner or DeterministicRuleReasoner(fixed_order=fixed_order, use_graph=use_graph)
+    run_id, created_at = uuid4(), datetime.now(UTC)
+    run = evaluate_investigation(
+        snapshot, timeline, observations,
+        run_id=run_id, created_at=created_at, budget_limit=budget_limit, active_reasoner=active_reasoner,
+        use_graph=use_graph, use_competing_hypotheses=use_competing_hypotheses,
+        use_sufficiency_gate=use_sufficiency_gate, capture_replay=capture_replay,
+    )
+    session.add(InvestigationRun(
+        id=run_id,
+        snapshot_id=snapshot_id,
+        case_id=snapshot.get("case_id"),
+        policy_version=POLICY_VERSION,
+        ruleset_version=RULESET_VERSION,
+        reasoner_id=active_reasoner.reasoner_id,
+        budget_limit=budget_limit,
+        budget_used=run["budget_used"],
+        status=run["status"],
+        sufficiency=run["sufficiency"],
+        created_at=created_at,
+    ))
+    session.flush()
+
+    for hyp in run["hypotheses"]:
+        session.add(Hypothesis(
+            id=UUID(hyp["hypothesis_id"]),
+            run_id=run_id,
+            snapshot_id=snapshot_id,
+            kind=hyp["kind"],
+            status=hyp["status"],
+            revision=hyp["revision"],
+            summary=hyp["summary"],
+            details=hyp,
+        ))
+    session.flush()
+
+    for claim in run["claims"]:
+        claim_uuid = UUID(claim["claim_id"])
+        session.add(Claim(
+            id=claim_uuid,
+            run_id=run_id,
+            snapshot_id=snapshot_id,
+            hypothesis_id=UUID(claim["hypothesis_id"]),
+            claim_type=claim["claim_type"],
+            basis=claim["basis"],
+            statement=claim["statement"],
+            derivation=claim["derivation"],
+        ))
+        session.flush()
+        for ref in claim["evidence_refs"]:
+            session.add(ClaimEvidenceLink(claim_id=claim_uuid, evidence_ref=ref))
+
+    for act in run["actions"]:
+        session.add(InvestigationAction(
+            id=uuid4(),
+            run_id=run_id,
+            step_index=act["step_index"],
+            request_id=UUID(act["request_id"]),
+            at=datetime.fromisoformat(act["at"]),
+            skill_name=act["skill_name"],
+            guardrail_decision=act["guardrail_decision"],
+            reason=act["reason"],
+            details={key: act[key] for key in (
+                "guardrail_reason", "candidates_considered", "skipped", "result", "budget_used",
+            )},
+        ))
+    session.flush()
+
+    return run
+
+
+def evaluate_investigation(
+    snapshot: dict,
+    timeline: list[dict],
+    evidence: dict,
+    *,
+    run_id: UUID,
+    created_at: datetime,
+    budget_limit: int,
+    active_reasoner: InvestigationReasoner,
+    use_graph: bool,
+    use_competing_hypotheses: bool,
+    use_sufficiency_gate: bool,
+    capture_replay: bool = False,
+) -> dict:
+    """Execute the same bounded rule investigation online and during offline replay."""
+    snapshot_id = UUID(snapshot["snapshot_id"])
+    observations = dict(evidence)
     verified_payloads = observations.pop("verified_payloads")
     verified_conflict_pairs = observations.pop("verified_conflict_pairs")
     verifier = CitationVerifier.from_snapshot(snapshot, timeline, observations["evidence_integrity"])
-    active_reasoner = reasoner or DeterministicRuleReasoner(fixed_order=fixed_order, use_graph=use_graph)
+    if capture_replay and type(active_reasoner) not in (DeterministicRuleReasoner, RecordedMockReasoner):
+        raise ValueError("Replay capture requires a built-in rule or recorded mock reasoner")
     guardrails = SecurityGuardrails(allowed_snapshot_id=snapshot_id, budget_limit=budget_limit)
 
-    run_id = uuid4()
-    created_at = datetime.now(UTC)
     executed: set[str] = set()
     budget_used = 0
     action_records: list[dict] = []
     step_index = 0
+    requests = []
 
     while True:
         remaining = budget_limit - budget_used
         request = active_reasoner.select_next(snapshot, executed, observations, remaining)
         if request is None:
             break
+        if capture_replay and type(active_reasoner) is RecordedMockReasoner:
+            requests.append({**asdict(request), "snapshot_id": str(request.snapshot_id)})
         step_index += 1
         decision, guard_reason = guardrails.check(request, budget_used=budget_used)
         result_summary: dict = {}
@@ -127,20 +219,17 @@ def run_investigation(
             executed.add(request.skill_name)
             result_summary = execute_readonly_skill(request.skill_name, snapshot, timeline, observations)
         action_records.append({
-            "id": uuid4(),
             "step_index": step_index,
-            "request_id": uuid4(),
-            "at": datetime.now(UTC),
+            "request_id": str(uuid4()),
+            "at": timestamp(datetime.now(UTC)),
             "skill_name": request.skill_name,
             "guardrail_decision": decision,
             "reason": request.reason if decision == "allowed" else guard_reason,
-            "details": {
-                "guardrail_reason": guard_reason,
-                "candidates_considered": request.candidates_considered,
-                "skipped": request.skipped,
-                "result": result_summary,
-                "budget_used": budget_used,
-            },
+            "guardrail_reason": guard_reason,
+            "candidates_considered": request.candidates_considered,
+            "skipped": request.skipped,
+            "result": result_summary,
+            "budget_used": budget_used,
         })
         if decision == "denied" and guard_reason == "investigation_budget_exceeded":
             break
@@ -163,66 +252,7 @@ def run_investigation(
         use_sufficiency_gate=use_sufficiency_gate,
     )
 
-    run_status = "handed_off" if sufficiency["verdict"] == "needs_verification" else "completed"
-    session.add(InvestigationRun(
-        id=run_id,
-        snapshot_id=snapshot_id,
-        case_id=snapshot.get("case_id"),
-        policy_version=POLICY_VERSION,
-        ruleset_version=RULESET_VERSION,
-        reasoner_id=active_reasoner.reasoner_id,
-        budget_limit=budget_limit,
-        budget_used=budget_used,
-        status=run_status,
-        sufficiency=sufficiency,
-        created_at=created_at,
-    ))
-    session.flush()
-
-    for hyp in hypotheses:
-        session.add(Hypothesis(
-            id=UUID(hyp["hypothesis_id"]),
-            run_id=run_id,
-            snapshot_id=snapshot_id,
-            kind=hyp["kind"],
-            status=hyp["status"],
-            revision=hyp["revision"],
-            summary=hyp["summary"],
-            details=hyp,
-        ))
-    session.flush()
-
-    for claim in claims:
-        claim_uuid = UUID(claim["claim_id"])
-        session.add(Claim(
-            id=claim_uuid,
-            run_id=run_id,
-            snapshot_id=snapshot_id,
-            hypothesis_id=UUID(claim["hypothesis_id"]),
-            claim_type=claim["claim_type"],
-            basis=claim["basis"],
-            statement=claim["statement"],
-            derivation=claim["derivation"],
-        ))
-        session.flush()
-        for ref in claim["evidence_refs"]:
-            session.add(ClaimEvidenceLink(claim_id=claim_uuid, evidence_ref=ref))
-
-    for act in action_records:
-        session.add(InvestigationAction(
-            id=act["id"],
-            run_id=run_id,
-            step_index=act["step_index"],
-            request_id=act["request_id"],
-            at=act["at"],
-            skill_name=act["skill_name"],
-            guardrail_decision=act["guardrail_decision"],
-            reason=act["reason"],
-            details=act["details"],
-        ))
-    session.flush()
-
-    return {
+    result = {
         "run_id": str(run_id),
         "snapshot_id": str(snapshot_id),
         "case_id": snapshot.get("case_id"),
@@ -231,35 +261,42 @@ def run_investigation(
         "reasoner_id": active_reasoner.reasoner_id,
         "budget_limit": budget_limit,
         "budget_used": budget_used,
-        "status": run_status,
+        "status": "handed_off" if sufficiency["verdict"] == "needs_verification" else "completed",
         "created_at": timestamp(created_at),
         "sufficiency": sufficiency,
         "hypotheses": hypotheses,
         "claims": claims,
         "rejected_claims": rejected_claims,
-        "actions": [
-            {
-                "step_index": act["step_index"],
-                "request_id": str(act["request_id"]),
-                "at": timestamp(act["at"]),
-                "skill_name": act["skill_name"],
-                "guardrail_decision": act["guardrail_decision"],
-                "reason": act["reason"],
-                **act["details"],
-            }
-            for act in action_records
-        ],
+        "actions": action_records,
     }
+    if capture_replay:
+        if type(active_reasoner) is DeterministicRuleReasoner:
+            selector = {
+                "kind": "deterministic",
+                "fixed_order": active_reasoner._policy.fixed_order,
+                "use_graph": active_reasoner._policy.use_graph,
+            }
+        else:
+            selector = {"kind": "recorded_mock", "requests": requests, "claims": extra_claims}
+        result["replay_inputs"] = {
+            "selector": selector,
+            "use_graph": use_graph,
+            "use_competing_hypotheses": use_competing_hypotheses,
+            "use_sufficiency_gate": use_sufficiency_gate,
+            "evidence_integrity": evidence["evidence_integrity"],
+            "canonical_failures": evidence["canonical_failures"],
+            "verified_payloads": verified_payloads,
+            "verified_conflict_pairs": [list(pair) for pair in verified_conflict_pairs],
+            "expected_rejected_claims": rejected_claims,
+        }
+    return result
 
-
-def latest_investigation(session: Session, snapshot_id: UUID) -> dict | None:
+def latest_investigation(session: Session, snapshot_id: UUID, *, run_id: UUID | None = None) -> dict | None:
     """Return the most recent persisted Phase 2 investigation run for a snapshot."""
-    run = session.scalar(
-        select(InvestigationRun)
-        .where(InvestigationRun.snapshot_id == snapshot_id)
-        .order_by(InvestigationRun.created_at.desc(), InvestigationRun.id.desc())
-        .limit(1)
-    )
+    query = select(InvestigationRun).where(InvestigationRun.snapshot_id == snapshot_id)
+    if run_id is not None:
+        query = query.where(InvestigationRun.id == run_id)
+    run = session.scalar(query.order_by(InvestigationRun.created_at.desc(), InvestigationRun.id.desc()).limit(1))
     if run is None:
         return None
     if run.ruleset_version == "1.0.0":

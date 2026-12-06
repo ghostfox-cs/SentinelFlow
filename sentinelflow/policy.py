@@ -84,15 +84,20 @@ class SecurityGuardrails:
         return "allowed", "guardrails_passed"
 
 
-def verify_investigation_evidence(session: Session, snapshot: dict, timeline: list[dict]) -> dict:
-    """Verify frozen evidence against its manifest and the current source bytes."""
-    manifest = snapshot["input_manifest"]
+def investigation_evidence_scope(snapshot: dict, timeline: list[dict]) -> tuple[dict, set[str]]:
     entries = {
-        item["evidence_ref"]: item for item in manifest["evidence_index"]
+        item["evidence_ref"]: item for item in snapshot["input_manifest"]["evidence_index"]
         if (item["disposition"] in {"accepted", "conflict", "scenario"} or item["event_id"])
     }
     refs = (entries.keys() | {item["evidence_ref"] for item in timeline}
             | {item["evidence_ref"] for item in snapshot["evidence"]})
+    return entries, refs
+
+
+def verify_investigation_evidence(session: Session, snapshot: dict, timeline: list[dict]) -> dict:
+    """Verify frozen evidence against its manifest and the current source bytes."""
+    manifest = snapshot["input_manifest"]
+    entries, refs = investigation_evidence_scope(snapshot, timeline)
     outcomes = {}
     conflict_pairs = {}
     for ref in sorted(refs):

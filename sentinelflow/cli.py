@@ -21,6 +21,7 @@ from sentinelflow.graph import build_graph, export_graph_scenario, export_snapsh
 from sentinelflow.ingestion import CONNECTORS, export_canonical, import_report, stage_import
 from sentinelflow.packages import export_investigation_package, verify_investigation_package
 from sentinelflow.reasoner import run_investigation
+from sentinelflow.rule_replay import replay_investigation_bundle, write_replay_bundle
 from sentinelflow.serialization import json_line
 from sentinelflow.source_registry import administer_source, register_source, source_audit
 
@@ -104,9 +105,14 @@ def main() -> int:
     verify_package.add_argument("file", type=Path)
     verify_package.add_argument("--report", type=Path, help="Compare a standalone Markdown report with the package")
     verify_package.add_argument("--expected-snapshot-sha256")
+    replay_package = commands.add_parser("replay-package", help="Rerun an investigation from an offline replay bundle")
+    replay_package.add_argument("file", type=Path)
+    replay_package.add_argument("--expected-snapshot-sha256")
+    replay_package.add_argument("--allow-ungated", action="store_true", help="Allow replay of the ungated H3 research ablation")
     investigate = commands.add_parser("investigate", help="Run a Phase 2 competing-hypothesis investigation on a snapshot")
     investigate.add_argument("snapshot_id", type=UUID)
     investigate.add_argument("--budget", type=int, default=8)
+    investigate.add_argument("--replay-bundle-out", type=Path, help="Capture canonical replay inputs in a private file")
     investigate.set_defaults(not_found="Graph snapshot not found")
     register = commands.add_parser("source-register")
     register.add_argument("connector", choices=sorted(CONNECTORS))
@@ -146,6 +152,17 @@ def main() -> int:
         print(json.dumps(result, indent=2))
         return int(not result["passed"])
 
+    if args.command == "replay-package":
+        try:
+            result = replay_investigation_bundle(
+                json.loads(args.file.read_bytes()), expected_snapshot_sha256=args.expected_snapshot_sha256,
+                allow_ungated=args.allow_ungated,
+            )
+        except (OSError, ValueError) as error:
+            parser.exit(2, f"{error}\n")
+        print(json.dumps(result, indent=2))
+        return int(not result["passed"])
+
     try:
         engine = make_engine(database_url())
         try:
@@ -159,7 +176,13 @@ def main() -> int:
                     else:
                         result = resolve_entities(session, args.batch_ids, scenario)
                 elif args.command == "investigate":
-                    result = run_investigation(session, args.snapshot_id, budget_limit=args.budget)
+                    result = run_investigation(
+                        session, args.snapshot_id, budget_limit=args.budget,
+                        capture_replay=args.replay_bundle_out is not None,
+                    )
+                    if result is not None and args.replay_bundle_out is not None:
+                        write_replay_bundle(session, result, args.replay_bundle_out)
+                        del result["replay_inputs"]
                 elif args.command == "source-register":
                     result = register_source(
                         session, args.connector, args.scope, args.producer, args.producer_instance,
