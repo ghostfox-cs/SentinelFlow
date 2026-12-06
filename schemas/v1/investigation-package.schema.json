@@ -19,7 +19,7 @@
   ],
   "properties": {
     "schema_version": {
-      "enum": ["1.0.0", "1.1.0"]
+      "enum": ["1.0.0", "1.1.0", "1.2.0"]
     },
     "package_sha256": {
       "type": "string",
@@ -76,6 +76,15 @@
       },
       "additionalProperties": false
     },
+    "budget": {
+      "type": "object",
+      "required": ["used", "limit"],
+      "properties": {
+        "used": {"type": "integer", "minimum": 0},
+        "limit": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
     "sufficiency": {
       "type": "object"
     },
@@ -117,7 +126,7 @@
   },
   "allOf": [
     {
-      "if": {"properties": {"schema_version": {"const": "1.1.0"}}},
+      "if": {"properties": {"schema_version": {"enum": ["1.1.0", "1.2.0"]}}},
       "then": {
         "required": ["snapshot", "timeline"],
         "properties": {
@@ -131,6 +140,11 @@
         "properties": {"versions": {"properties": {"code_sha": {"type": "string"}}}},
         "not": {"anyOf": [{"required": ["snapshot"]}, {"required": ["timeline"]}]}
       }
+    },
+    {
+      "if": {"properties": {"schema_version": {"const": "1.2.0"}}},
+      "then": {"required": ["budget"]},
+      "else": {"not": {"required": ["budget"]}}
     }
   ],
   "additionalProperties": false

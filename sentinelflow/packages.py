@@ -15,7 +15,7 @@ from sentinelflow.reasoner import latest_investigation
 from sentinelflow.serialization import json_line
 from sentinelflow.snapshots import code_revision, snapshot_digest, snapshot_id_for_digest
 
-PACKAGE_SCHEMA_VERSION = "1.1.0"
+PACKAGE_SCHEMA_VERSION = "1.2.0"
 
 
 def _package_digest(body: dict) -> str:
@@ -80,6 +80,7 @@ def export_investigation_package(session: Session, snapshot_id: UUID) -> dict | 
             "ruleset_version": run["ruleset_version"],
             "reasoner_id": run["reasoner_id"],
         },
+        "budget": {"used": run["budget_used"], "limit": run["budget_limit"]},
         "sufficiency": run["sufficiency"],
         "hypotheses": run["hypotheses"],
         "claims": run["claims"],
@@ -152,6 +153,24 @@ def _verify_run_links(package):
     }[sufficiency["verdict"]]
 
 
+def _verify_report(package: dict) -> bool:
+    budget = package["budget"]
+    used = [0, *(action.get("budget_used") for action in package["actions"])]
+    if (any(type(value) is not int for value in used)
+            or used != sorted(used) or used[-1] != budget["used"] or budget["used"] > budget["limit"]):
+        return False
+    run = {
+        **package["versions"],
+        "run_id": package["run_id"],
+        "sufficiency": package["sufficiency"],
+        "hypotheses": package["hypotheses"],
+        "claims": package["claims"],
+        "budget_used": budget["used"],
+        "budget_limit": budget["limit"],
+    }
+    return package["report_markdown"] == _render_markdown(package["snapshot"], run)
+
+
 def verify_investigation_package(package: dict, *, expected_snapshot_sha256: str | None = None) -> dict:
     """Verify package and frozen snapshot content offline, with an optional trusted snapshot digest."""
     validate_event("package", package)
@@ -161,6 +180,7 @@ def verify_investigation_package(package: dict, *, expected_snapshot_sha256: str
         "digest_verified": digest_ok,
         "snapshot_verified": False,
         "run_links_verified": False,
+        "report_verified": None,
         "claim_count": len(package["claims"]),
         "ungrounded_citations": [],
         "verdict": package["sufficiency"].get("verdict"),
@@ -178,13 +198,16 @@ def verify_investigation_package(package: dict, *, expected_snapshot_sha256: str
             except UngroundedClaimError as error:
                 result["ungrounded_citations"].append({"claim_id": claim["claim_id"], "reason": str(error)})
         links_ok = _verify_run_links(package)
+        report_ok = _verify_report(package) if package["schema_version"] == "1.2.0" else None
     except (KeyError, TypeError):
         return {**result, "reason": "invalid_snapshot_or_investigation_structure"}
     trusted_ok = expected_snapshot_sha256 is None or package["snapshot_sha256"] == expected_snapshot_sha256
     return {
         **result,
-        "passed": digest_ok and snapshot_ok and links_ok and trusted_ok and not result["ungrounded_citations"],
+        "passed": digest_ok and snapshot_ok and links_ok and report_ok is not False
+                  and trusted_ok and not result["ungrounded_citations"],
         "snapshot_verified": snapshot_ok,
         "run_links_verified": links_ok,
+        "report_verified": report_ok,
         "matches_expected_snapshot_sha256": trusted_ok if expected_snapshot_sha256 is not None else None,
     }

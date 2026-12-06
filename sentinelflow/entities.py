@@ -52,7 +52,10 @@ class Observation:
 
 
 def read_scenario(path: Path) -> Scenario:
-    raw = path.read_bytes()
+    return parse_scenario(path.read_bytes(), path.name)
+
+
+def parse_scenario(raw: bytes, input_name: str) -> Scenario:
     try:
         payload = json.loads(raw)
         link = payload["message_link"]
@@ -72,7 +75,7 @@ def read_scenario(path: Path) -> Scenario:
         raise ScenarioError("Scenario requires a case ID, a message ID, a link reference and a valid HTTP(S) URL") from error
     assignment = payload.get("assignment")
     return Scenario(
-        case_id, path.name, message_id, link_id, url, sha256(raw).hexdigest(), raw,
+        case_id, input_name, message_id, link_id, url, sha256(raw).hexdigest(), raw,
         assignment if isinstance(assignment, dict) else None, payload.get("origin"),
     )
 

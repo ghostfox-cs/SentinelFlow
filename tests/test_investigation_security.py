@@ -78,7 +78,9 @@ def test_auth_scope_nested_references_and_private_headers(security_lab):
     assert downloaded.headers["Cache-Control"] == "no-store"
     assert downloaded.headers["X-Content-Type-Options"] == "nosniff"
     request_id = UUID(downloaded.headers["X-Request-ID"])
-    for suffix in ("", "/graph", "/timeline", f"/evidence/{batches['wazuh']}:1/raw"):
+    assert client.get("/analyst").status_code == 200
+    assert client.get(f"{CASES_PATH}/{snapshot}/report").status_code == 401
+    for suffix in ("", "/graph", "/timeline", "/analysis", "/report", f"/evidence/{batches['wazuh']}:1/raw"):
         blocked = client.get(f"{CASES_PATH}/{outside}{suffix}", headers=tokens["download"])
         assert blocked.status_code == 404 and blocked.headers["Cache-Control"] == "no-store"
     not_found = client.get(f"{CASES_PATH}/{uuid4()}", headers=tokens["read"])
