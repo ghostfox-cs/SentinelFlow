@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Text, cast, insert, select, text
 from sqlalchemy.orm import Session
 
+from sentinelflow.botsv3 import validate_botsv3
 from sentinelflow.connectors import (
     RejectedRow, SourceIdentity, validate_network_sensor, validate_otrf_sysmon, validate_psl, validate_wazuh,
 )
@@ -27,6 +28,7 @@ CONNECTORS = {
     "wazuh": validate_wazuh,
     "otrf_sysmon": validate_otrf_sysmon,
     "network_sensor": validate_network_sensor,
+    "botsv3": validate_botsv3,
 }
 INSERT_CHUNK = 500
 
@@ -134,7 +136,7 @@ def stage_import(
     instance_id: UUID | None = None, scope: str | None = None, allow_local: bool = True,
 ) -> dict:
     validate = CONNECTORS[connector]
-    allow_local = allow_local and connector != "network_sensor"
+    allow_local = allow_local and connector not in {"network_sensor", "botsv3"}
     # Serialize batch writers while allowing reports to read committed events. This keeps
     # the first observation stable even when concurrent files contain different line orders.
     session.execute(text("LOCK TABLE canonical_events IN SHARE ROW EXCLUSIVE MODE"))

@@ -27,6 +27,7 @@ BLOCKING_GAP_REASONS = frozenset({
     "scenario_link_ambiguous",
     "process_creation_unobserved",
     "network_connection_unobserved",
+    "botsv3_mail_endpoint_attribution_unverified",
 })
 
 INJECTION_PATTERNS = (
@@ -120,6 +121,8 @@ def _recommended_evidence_for_gaps(gaps: list[str], has_conflicts: bool, review_
         recs.append("collect SMTP acceptance for the scoped message and recipient")
     if "independent_corroboration_unobserved" in gaps:
         recs.append("collect an additional telemetry source tied to the same scoped activity")
+    if "botsv3_mail_endpoint_attribution_unverified" in gaps:
+        recs.append("verify recipient-to-host assignment and link or attachment activity using independent telemetry")
     if "scoped_investigation_chain_unverified" in gaps:
         recs.append("join access, assignment, process creation and network telemetry for the same scoped entities")
     if "scenario_link_unmatched" in gaps or "scenario_link_ambiguous" in gaps:
@@ -350,6 +353,16 @@ def evaluate_hypotheses_and_sufficiency(
     for item in verified_timeline:
         verified_timeline_refs.setdefault(item["event_type"], []).append(item["evidence_ref"])
 
+    for event_type, statement in (
+        ("email.smtp_transaction_observed", "An SMTP sensor recorded a message transaction."),
+        ("email.trace_observed", "A mail trace recorded a message status for a recipient."),
+        ("file.created", "A Sysmon file creation event was recorded on an endpoint."),
+        ("network.flow_observed", "A Sysmon event recorded a flow for an endpoint process."),
+    ):
+        refs = verified_timeline_refs.get(event_type, [])
+        if refs:
+            add_claim("endpoint_compromise", "contextual", "direct_observation", statement, refs[:4])
+
     has_email_delivery = bool(edge_by_type.get("smtp_accepted_for")) if use_graph else bool(verified_timeline_refs.get("email.delivery_accepted"))
     has_link_access = bool(edge_by_type.get("link_access_observed")) if use_graph else bool(verified_timeline_refs.get("email.link_accessed"))
     has_process = bool(edge_by_type.get("started_process")) if use_graph else bool(verified_timeline_refs.get("process.created"))
@@ -461,6 +474,13 @@ def evaluate_hypotheses_and_sufficiency(
         for entity_id in item.get("entity_ids", []):
             refs.update(node_refs.get(entity_id, []))
         item_refs = sorted(refs & verifier.verified_refs)
+        if reason == "botsv3_timestamp_discrepancy" and item_refs:
+            add_claim(
+                "insufficient_visibility", "contextual", "derived",
+                "The producer event time differs from the corresponding Splunk time by more than 300 seconds.",
+                item_refs,
+                {"method": "compare_producer_and_splunk_times", "version": RULESET_VERSION},
+            )
         if reason in {"shared_ip", "same_account_name", "nearby_cross_source_events"} and item_refs:
             add_claim(
                 "false_correlation",
@@ -537,6 +557,9 @@ def evaluate_hypotheses_and_sufficiency(
                 sorted(corroboration_refs),
                 {"method": "registered_endpoint_network_alert", "version": RULESET_VERSION},
             )
+    elif "botsv3_mail_endpoint_attribution_unverified" in effective_blocking_gaps:
+        corroboration_refs = set()
+        key_facts_grounded = False
     else:
         if not has_email_delivery:
             effective_blocking_gaps.append("smtp_acceptance_unobserved")

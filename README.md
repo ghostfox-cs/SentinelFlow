@@ -51,7 +51,7 @@ python -m sentinelflow.cli verify-package investigation.json --report investigat
 | 阶段 | 状态 | 核心能力 |
 |---|---|---|
 | **Phase 1（v0.1.0 / v0.1.1）** | 已完成（底座冻结） | 契约优先数据模型、PSL 离线演练、Wazuh/PSL 导入、字节级证据目录与核验、来源身份注册、不可变快照、受控只读调查 API、20 案流水线基准 |
-| **Phase 2（v0.2.0）** | 调查核心初步实现已合并；独立评测待完成 | 结论层标签人工复核、公开数据覆盖补齐（BOTS v3）、H1–H3 对照与消融评估；研究结论以独立验收记录为准 |
+| **Phase 2（v0.2.0）** | 调查核心初步实现已合并；独立评测待完成 | 结论层标签人工复核、[BOTS v3 两案复核](docs/phase-2-closeout-c1-review.md)、H1–H3 对照与消融评估；研究结论以独立验收记录为准 |
 | **Phase 3（研究扩展）** | 规划中 | 轨迹采集与专家示范、SFT/LoRA 与 DPO 偏好优化、隔离仿真与消融实验（在具备足够真实/专家轨迹后启动） |
 
 ## Windows 本地部署
