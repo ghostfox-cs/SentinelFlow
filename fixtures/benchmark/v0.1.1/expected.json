@@ -1,0 +1,17 @@
+{
+  "version": "0.1.1",
+  "cases": {
+    "B01": {
+      "canonical_events": 1, "catalog_entries": 2, "verified_originals": 2,
+      "conflict_links_to_first": true, "dispositions": ["accepted", "conflict"]
+    },
+    "B02": {"verification_code": "byte_digest_mismatch", "raw_export_blocked": true},
+    "B03": {"verification_code": "manifest_digest_mismatch", "byte_mismatches": 0, "raw_export_blocked": true},
+    "B04": {"verification_code": "snapshot_digest_mismatch", "snapshot_export_blocked": true},
+    "B05": {"old_sha_unchanged": true, "old_order_unchanged": true, "new_id": true, "linked": true,
+            "old_events": 1, "new_events": 2},
+    "B06": {"unique_events": 2, "unique_evidence": 2, "unique_scoped_hosts": 2, "cross_instance_edges": 0},
+    "B07": {"verification_code": "ambiguous_source_alias", "incorrect_merges": 0},
+    "B08": {"graph_preserved": true, "availability": "purged", "raw_status": 409}
+  }
+}

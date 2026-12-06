@@ -143,3 +143,21 @@ The local run also passed with loopback Uvicorn and a fresh PostgreSQL 16.2 data
 [psl-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/psl.jsonl
 [terminal-export]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/psl/task03-g1/terminal.jsonl
 [import-manifests]: https://github.com/ghostfox-cs/SentinelFlow/blob/dd51887360cd5bc308384c278675902326ea32c318a632da6db90175a32138a1/fixtures/imports/task04/manifests.json
+
+## v0.1.1 regression layers
+
+`python -m sentinelflow.benchmark --layered --check-fixtures` verifies both
+data locks locally. Point `SENTINELFLOW_DATABASE_URL` at a PostgreSQL test
+database with permission to create and remove isolated schemas and run
+`python -m sentinelflow.benchmark --layered --junit benchmark.xml`.
+The default benchmark command still returns the frozen v0.1 report.
+The layered run returns the original 12 graph cases and the 8 hardening
+cases with separate metrics, a scorer version, both data-lock hashes and
+the migration head. Legacy graph scoring remains based on labeled entity
+and directed relationship predictions. Hardening scores compare independent
+check labels with exact observations from the real import, graph and evidence
+services. Source fixtures, expected observations and output are separate.
+
+The hardening runner uses owner-level mutation solely within a disposable
+synthetic schema. Review `fixtures/benchmark/v0.1.1/expected.json` alongside
+the locked input lines and source contracts before accepting the labels.

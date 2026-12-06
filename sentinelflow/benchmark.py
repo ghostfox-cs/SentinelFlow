@@ -5,10 +5,13 @@ import json
 from collections import Counter
 from contextlib import contextmanager
 from hashlib import sha256
+from pathlib import Path
+from xml.etree import ElementTree
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
@@ -23,6 +26,7 @@ from sentinelflow.ingestion import stage_import
 from sentinelflow.models import CanonicalEvent, SourceImportRow
 from sentinelflow.replay import REFERENCE_CASE
 from sentinelflow.serialization import json_line
+from sentinelflow.snapshots import code_revision
 
 DATASET = ROOT / "fixtures/benchmark/v0.1"
 INPUT_FILES = (
@@ -343,16 +347,64 @@ def run_benchmark(url, dataset, gold, rows, lock) -> dict:
     }
 
 
+def layered_benchmark(url):
+    from sentinelflow.benchmark_hardening import DATASET as HARDENING, load_hardening_dataset, run_hardening_benchmark
+
+    baseline = run_benchmark(url, *load_dataset())
+    hardening = run_hardening_benchmark(url, *load_hardening_dataset())
+    return {
+        "scorer_version": "1.0.0",
+        "code_sha": code_revision(),
+        "migration_head": ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini"))).get_current_head(),
+        "dataset_locks": {version: sha256((path / "sha256.json").read_bytes()).hexdigest()
+                          for version, path in (("0.1", DATASET), ("0.1.1", HARDENING))},
+        "passed": baseline["passed"] and hardening["passed"],
+        "passed_cases": baseline["summary"]["passed_cases"] + hardening["summary"]["passed_cases"],
+        "total_cases": baseline["summary"]["total_cases"] + hardening["summary"]["total_cases"],
+        "layers": {"0.1": baseline, "0.1.1": hardening},
+    }
+
+
+def _write_junit(report, path):
+    root = ElementTree.Element("testsuites")
+    for version, layer in report["layers"].items():
+        tests = layer["cases"]
+        suite = ElementTree.SubElement(root, "testsuite", {
+            "name": f"sentinelflow.benchmark.{version}", "tests": str(len(tests)),
+            "failures": str(sum(not case["passed"] for case in tests)),
+        })
+        for case in tests:
+            item = ElementTree.SubElement(suite, "testcase", {"name": case["case_id"]})
+            if not case["passed"]:
+                ElementTree.SubElement(item, "failure").text = json.dumps(case["diagnostics"], sort_keys=True)
+            ElementTree.SubElement(item, "system-out").text = json.dumps(case, sort_keys=True)
+    ElementTree.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-fixtures", action="store_true", help="Verify input hashes without connecting to PostgreSQL")
+    parser.add_argument("--layered", action="store_true", help="Run both the frozen and hardening regression layers")
+    parser.add_argument("--junit", type=Path, help="Write a per-case JUnit report with --layered")
     args = parser.parse_args()
+    if args.junit and (not args.layered or args.check_fixtures):
+        parser.error("--junit requires a layered database run")
     try:
-        dataset, gold, rows, lock = load_dataset()
-        if args.check_fixtures:
-            print(json.dumps(lock, indent=2))
-            return 0
-        result = run_benchmark(database_url(), dataset, gold, rows, lock)
+        if args.layered:
+            if args.check_fixtures:
+                from sentinelflow.benchmark_hardening import load_hardening_dataset
+
+                print(json.dumps({"0.1": load_dataset()[-1], "0.1.1": load_hardening_dataset()[-1]}, indent=2))
+                return 0
+            result = layered_benchmark(database_url())
+            if args.junit:
+                _write_junit(result, args.junit)
+        else:
+            dataset, gold, rows, lock = load_dataset()
+            if args.check_fixtures:
+                print(json.dumps(lock, indent=2))
+                return 0
+            result = run_benchmark(database_url(), dataset, gold, rows, lock)
     except (OSError, ValueError) as error:
         parser.exit(2, f"Benchmark error: {error}\n")
     except SQLAlchemyError as error:
