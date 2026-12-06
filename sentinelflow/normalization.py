@@ -62,8 +62,6 @@ def _psl(record: dict) -> tuple[dict, str]:
         for key in keys
         if key in record[section]
     }
-    if event_type == "email.link_accessed" and attributes["access_classification"] != "human_confirmed":
-        attributes.update(access_classification="unknown", classification_method="not_assessed")
     return {
         "event_kind": "simulation",
         "event_category": "email",

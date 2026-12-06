@@ -56,7 +56,9 @@ jobs:
           fi
           mkdir -p acceptance-output
           git rev-parse HEAD > acceptance-output/revision.txt
-          sha256sum requirements.txt fixtures/benchmark/v0.1/sha256.json fixtures/benchmark/v0.1.1/sha256.json > acceptance-output/inputs-sha256.txt
+          sha256sum requirements.txt fixtures/benchmark/v0.1/sha256.json \
+            fixtures/benchmark/v0.1/findings-sha256.json fixtures/benchmark/v0.1.1/sha256.json \
+            > acceptance-output/inputs-sha256.txt
 
       - name: Set up Python
         uses: actions/setup-python@v5

@@ -29,6 +29,9 @@ from sentinelflow.serialization import json_line
 from sentinelflow.snapshots import code_revision
 
 DATASET = ROOT / "fixtures/benchmark/v0.1"
+FINDINGS = DATASET / "expected-findings.json"
+FINDINGS_LOCK = DATASET / "findings-sha256.json"
+FINDING_CATEGORIES = ("gaps", "review")
 INPUT_FILES = (
     DATASET / "cases.json", DATASET / "expected.json", REFERENCE_CASE / "scenario.json",
     REFERENCE_CASE / "psl.jsonl", REFERENCE_CASE / "wazuh.jsonl",
@@ -88,6 +91,19 @@ def load_dataset() -> tuple[dict, dict, dict[str, bytes], dict]:
         raise ValueError("Benchmark fixture SHA-256 manifest mismatch")
     if dataset["version"] != gold["version"] or set(gold["cases"]) != {case["id"] for case in dataset["cases"]}:
         raise ValueError("Benchmark inputs and labels disagree on version or case IDs")
+    findings_bytes = FINDINGS.read_bytes()
+    findings_sha256 = sha256(findings_bytes).hexdigest()
+    if json.loads(FINDINGS_LOCK.read_bytes()) != {FINDINGS.name: findings_sha256}:
+        raise ValueError("Benchmark findings fixture SHA-256 manifest mismatch")
+    findings = json.loads(findings_bytes)
+    if findings["dataset_version"] != dataset["version"] or findings["cases"].keys() != gold["cases"].keys():
+        raise ValueError("Benchmark findings labels disagree on version or case IDs")
+    for case_id, labels in findings["cases"].items():
+        case = gold["cases"][case_id]
+        case["findings"] = {field: labels[field] for field in FINDING_CATEGORIES}
+        if "canonical_attributes" in labels:
+            case["attributes"] = {**case.get("attributes", {}), **labels["canonical_attributes"]}
+    gold["findings_sha256"] = findings_sha256
     return dataset, gold, rows, lock
 
 
@@ -134,6 +150,44 @@ def score_predictions(expected, predicted) -> dict:
         tp=sum((expected & predicted).values()), fp=sum((predicted - expected).values()),
         fn=sum((expected - predicted).values()),
     )
+
+
+def _finding_key(finding, aliases):
+    normalized = dict(finding)
+    for field in ("batch_id", "entity_id", "event_id", "evidence_ref"):
+        if field in finding:
+            value = finding[field]
+            normalized[field] = aliases.get(value, value)
+    for field in ("entity_ids", "event_ids", "evidence_refs", "recipient_candidates", "host_candidates"):
+        if field in finding:
+            normalized[field] = sorted(aliases.get(value, value) for value in finding[field])
+    return json.dumps(normalized, sort_keys=True)
+
+
+def _finding_diagnostics(counts):
+    return [
+        {"category": category, "finding": json.loads(finding), "count": count}
+        for (category, finding), count in sorted(counts.items())
+    ]
+
+
+def _score_findings(expected, observed, aliases, diagnostics):
+    gold = Counter((category, _finding_key(item, {}))
+                   for category in FINDING_CATEGORIES for item in expected[category])
+    predictions = Counter((category, _finding_key(item, aliases))
+                          for category in FINDING_CATEGORIES for item in observed[category])
+    duplicates = {key: count - 1 for key, count in predictions.items() if count > 1}
+    if gold != predictions or duplicates:
+        diagnostics.append({
+            "check": "graph findings",
+            "missing": _finding_diagnostics(gold - predictions),
+            "unexpected": _finding_diagnostics(predictions - gold),
+            "duplicates": _finding_diagnostics(duplicates),
+        })
+    return {
+        **score_predictions(gold, predictions),
+        "duplicates": sum(duplicates.values()),
+    }
 
 
 def _node_key(kind: str, native_id: str, scope: dict) -> tuple:
@@ -237,7 +291,7 @@ def _verified_graph_evidence(session, graph) -> set[str]:
     return verified
 
 
-def _score_graph(session, graph, labels, gold, names, diagnostics) -> tuple[dict, dict, dict]:
+def _score_graph(session, graph, labels, gold, names, event_names, diagnostics) -> tuple[dict, dict, dict, dict]:
     verified = _verified_graph_evidence(session, graph)
     node_keys = {
         name: _node_key(kind, native_id, gold["scopes"][scope])
@@ -277,13 +331,15 @@ def _score_graph(session, graph, labels, gold, names, diagnostics) -> tuple[dict
 
     _record_check(diagnostics, "forbidden relationship types", [],
                   sorted(set(gold["forbidden_relations"]) & {edge["type"] for edge in graph["edges"]}))
-    for field in ("gaps", "review"):
-        missing = set(labels.get(field, [])) - {item["reason"] for item in graph[field]}
-        _record_check(diagnostics, f"missing {field}", [], sorted(missing))
+    names_by_node_key = {key: name for name, key in node_keys.items()}
+    aliases = names | event_names | {
+        node_id: names_by_node_key[key] for node_id, key in observed_nodes.items() if key in names_by_node_key
+    }
+    findings = _score_findings(labels["findings"], graph, aliases, diagnostics)
     nodes = score_predictions(expected_nodes.keys(), observed_nodes.values())
     edges = score_predictions(expected_edges.keys(), observed_edges)
     coverage = {"verified": covered, "denominator": len(observed_edges), "ratio": _ratio(covered, len(observed_edges))}
-    return nodes, edges, coverage
+    return nodes, edges, coverage, findings
 
 
 def _score_case(session, case, gold, rows, scenario) -> dict:
@@ -297,14 +353,15 @@ def _score_case(session, case, gold, rows, scenario) -> dict:
     sources, names = _verify_sources(session, batches, labels, origins, event_count, diagnostics)
     names[scenario.evidence_ref] = "scenario"
     graph = build_graph(session, list(batches), scenario)
-    nodes, edges, coverage = _score_graph(session, graph, labels, gold, names, diagnostics)
+    nodes, edges, coverage, findings = _score_graph(session, graph, labels, gold, names, origins, diagnostics)
     passed = (
         not diagnostics and nodes["precision"] == nodes["recall"] == edges["precision"] == edges["recall"] == 1
         and coverage["ratio"] == 1
     )
     return {
         "case_id": case["id"], "category": case["category"], "passed": passed,
-        "entities": nodes, "relationships": edges, "edge_evidence": coverage, "source_evidence": sources,
+        "entities": nodes, "relationships": edges, "findings": findings,
+        "edge_evidence": coverage, "source_evidence": sources,
         "imports": counts, "duplicate_correct": duplicates, "duplicate_expected": duplicate_count,
         "diagnostics": diagnostics,
     }
@@ -319,8 +376,9 @@ def run_benchmark(url, dataset, gold, rows, lock) -> dict:
 
     summary = {
         field: _metrics(**{key: sum(case[field][key] for case in results) for key in ("tp", "fp", "fn")})
-        for field in ("entities", "relationships")
+        for field in ("entities", "relationships", "findings")
     }
+    summary["findings"]["duplicates"] = sum(case["findings"]["duplicates"] for case in results)
     covered = sum(case["edge_evidence"]["verified"] for case in results)
     edges = sum(case["edge_evidence"]["denominator"] for case in results)
     complete = next(case for case in results if case["category"] == "positive")
@@ -342,6 +400,7 @@ def run_benchmark(url, dataset, gold, rows, lock) -> dict:
     )
     return {
         "version": dataset["version"], "seed": dataset["seed"], "fixture_hashes": lock,
+        "findings_fixture_sha256": gold["findings_sha256"],
         "passed": g3_passed and all(case["passed"] for case in results), "g3_passed": g3_passed,
         "summary": summary, "cases": results,
     }
@@ -353,7 +412,7 @@ def layered_benchmark(url):
     baseline = run_benchmark(url, *load_dataset())
     hardening = run_hardening_benchmark(url, *load_hardening_dataset())
     return {
-        "scorer_version": "1.0.0",
+        "scorer_version": "1.1.0",
         "code_sha": code_revision(),
         "migration_head": ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini"))).get_current_head(),
         "dataset_locks": {version: sha256((path / "sha256.json").read_bytes()).hexdigest()
