@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SentinelFlow source identity binding 1.0.0",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "registration_id",
+    "instance_id",
+    "connector",
+    "scope_id",
+    "tenant",
+    "registration_status",
+    "instance_status",
+    "identity_revision",
+    "registration_revision",
+    "producer_id",
+    "producer_instance",
+    "legacy_identity_key",
+    "ownership",
+    "observed_identity",
+    "matched_by",
+    "alias_revision"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "registration_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "instance_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "connector": {
+      "enum": [
+        "psl",
+        "wazuh"
+      ]
+    },
+    "scope_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tenant": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "registration_status": {
+      "enum": [
+        "active",
+        "paused"
+      ]
+    },
+    "instance_status": {
+      "enum": [
+        "active",
+        "paused",
+        "retired"
+      ]
+    },
+    "identity_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "registration_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "producer_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "producer_instance": {
+      "type": "string",
+      "minLength": 1
+    },
+    "legacy_identity_key": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "ownership": {
+      "enum": [
+        "pending",
+        "registered"
+      ]
+    },
+    "observed_identity": {
+      "type": "object",
+      "required": [
+        "producer_id",
+        "producer_instance"
+      ],
+      "properties": {
+        "producer_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "producer_instance": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "matched_by": {
+      "enum": [
+        "legacy_exact",
+        "registered_primary",
+        "approved_alias"
+      ]
+    },
+    "alias_revision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false
+}

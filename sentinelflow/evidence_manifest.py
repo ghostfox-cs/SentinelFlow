@@ -9,13 +9,13 @@ def manifest_digest(manifest):
     return sha256(b"sentinelflow:evidence:1.0.0\n" + json_line(manifest)).hexdigest()
 
 
-def source_manifest(batch, line, row, raw, *, conflict_ref=None, expected=None, historical=False):
+def source_manifest(batch, line, row, raw, *, conflict_ref=None, expected=None, historical=False, content_digest=None):
     availability = "retained" if raw is not None else "legacy_unavailable"
     capture = "canonical_at_ingest" if historical and expected else (
         "first_observed_at_migration" if historical and raw is not None else
         "unavailable" if raw is None else "at_ingest"
     )
-    return {
+    manifest = {
         "schema_version": "1.0.0",
         "evidence_ref": f"{batch.id}:{line}",
         "kind": "source_row",
@@ -31,8 +31,13 @@ def source_manifest(batch, line, row, raw, *, conflict_ref=None, expected=None, 
         "byte_sha256": expected or (sha256(raw).hexdigest() if raw is not None else None),
         "size_bytes": len(raw) if raw is not None else None,
         "digest_origin": capture,
-        "content_sha256": sha256(json_line(row["payload"])).hexdigest() if row["payload"] is not None else None,
-    }, availability
+        "content_sha256": content_digest or (
+            sha256(json_line(row["payload"])).hexdigest() if row["payload"] is not None else None
+        ),
+    }
+    if row.get("source_identity") is not None:
+        manifest["origin"]["identity"] = row["source_identity"]
+    return manifest, availability
 
 
 def scenario_manifest(ref, name, raw, at):

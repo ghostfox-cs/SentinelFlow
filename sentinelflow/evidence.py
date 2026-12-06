@@ -216,9 +216,9 @@ def _batch_catalog(session, batch_id):
             for entry in _catalog_rows(session, batch_id)]
 
 
-def stage_source_evidence(session, batch, line, row, *, conflicts_with_ref):
+def stage_source_evidence(session, batch, line, row, *, conflicts_with_ref, content_digest):
     raw = row["raw_bytes"]
-    manifest, availability = source_manifest(batch, line, row, raw, conflict_ref=conflicts_with_ref)
+    manifest, availability = source_manifest(batch, line, row, raw, conflict_ref=conflicts_with_ref, content_digest=content_digest)
     # An explicit purge covers repeat observations of the same logical source payload.
     retired = session.scalar(select(EvidenceRecord.evidence_ref).where(
         EvidenceRecord.event_id == row["canonical_event_id"],
@@ -283,7 +283,7 @@ def inspect_evidence(session, ref, *, expected_manifest=None, expected_bytes=Non
                 origin["source_instance_id"], origin["source_event_type"], manifest["disposition"], record.event_id) != (
                 batch.connector, batch.input_name, timestamp(batch.imported_at), row.source_event_id,
                 row.source_instance_id, row.source_event_type, row.status, row.canonical_event_id,
-            ):
+            ) or ("identity" in origin and origin["identity"] != row.source_identity):
                 integrity, reason = "mismatch", "manifest_origin_mismatch"
                 raw = None
             else:

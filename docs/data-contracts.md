@@ -232,3 +232,32 @@ the snapshot. Compose builds can inject the exact code SHA via
 The API exposes `snapshot_status` on case metadata. Evidence detail combines
 `at_build` with the live catalog verification. Raw reads authenticate against
 the frozen manifest and byte digests in addition to current availability.
+
+## Source identity registry v1.0.0
+
+A registration binds a connector to an environment scope. Its instances
+have stable UUIDs. The registration and instance revisions are copied into
+each successful observation, the batch, and new snapshot input manifests.
+A new instance adds its registration and instance UUIDs to the canonical
+event namespace. Entity keys also include those identities and the scope.
+A producer alias is unique per connector and scope. Its lookup key hashes
+the producer and instance labels after NFC, trimming, and case folding.
+Approved alternate labels map only the producer fields before fingerprinting
+the native document. Other payload changes remain conflicts.
+
+The local CLI keeps the old event namespace using the exact historical
+connector, producer and producer-instance tuple. It records ownership as
+pending until an operator establishes environment ownership. Set
+`SENTINELFLOW_REQUIRE_SOURCE_REGISTRATION=1` or pass
+`--require-registration` for imports requiring explicit assignment to a scope.
+Legacy observations that cannot be proved from stored input and the old
+event identity remain pending in their original batch.
+
+Use `source-register wazuh SCOPE MANAGER MANAGER --actor OPERATOR --reason APPROVAL`
+to register a manager. Use `source-admin INSTANCE alias --producer ALT --producer-instance ALT --actor OPERATOR --reason APPROVAL`
+to approve a Wazuh alias, and `source-admin INSTANCE pause|resume|retire --actor OPERATOR --reason APPROVAL`
+for status changes. A retired instance and its reserved labels cannot be reused
+within that scope. Use `source-audit INSTANCE` for the registration history.
+For a registered import pass `ingest-wazuh FILE --source-instance INSTANCE --scope SCOPE`.
+Explicit scenario assignments to a registered host also require its registered
+`source_instance_id`, in addition to the manager and agent fields.

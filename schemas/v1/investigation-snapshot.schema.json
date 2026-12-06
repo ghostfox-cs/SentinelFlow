@@ -136,6 +136,15 @@
                       "wazuh",
                       "psl"
                     ]
+                  },
+                  "source_bindings": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "object"
+                    }
                   }
                 },
                 "additionalProperties": false
@@ -175,7 +184,10 @@
               "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
             },
             "source_registry_version": {
-              "type": "null"
+              "enum": [
+                null,
+                "1.0.0"
+              ]
             },
             "scenario_sha256": {
               "type": [

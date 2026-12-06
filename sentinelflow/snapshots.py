@@ -74,12 +74,16 @@ def build_snapshot_inputs(session: Session, graph, batch_ids, previous, resolved
             "evidence_status_at_build": "verified" if event_id in by_event else "unverified",
         })
     timeline.sort(key=_timeline_key)
+    for batch in batches:
+        if any(binding.get("status") == "pending" for binding in batch.source_bindings or []):
+            graph["review"].append({"reason": "historical_source_identity_pending", "batch_id": str(batch.id)})
     manifest = {
-        "batches": [{"batch_id": str(batch.id), "connector": batch.connector} for batch in batches],
+        "batches": [{"batch_id": str(batch.id), "connector": batch.connector,
+                     "source_bindings": batch.source_bindings} for batch in batches],
         "selected_event_ids": [item["event_id"] for item in timeline],
         "parser_versions": {"psl": "1.0.0", "wazuh": "1.0.0"},
         "rule_version": graph["graph_version"], "code_sha": code_revision(),
-        "source_registry_version": None,
+        "source_registry_version": "1.0.0",
         "scenario_sha256": graph["scenario"]["sha256"] if graph["scenario"] else None,
         "evidence_index": evidence,
     }

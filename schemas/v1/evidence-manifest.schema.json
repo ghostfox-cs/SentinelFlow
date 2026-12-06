@@ -72,6 +72,9 @@
         },
         "source_event_type": {
           "type": "string"
+        },
+        "identity": {
+          "type": "object"
         }
       },
       "additionalProperties": false

@@ -15,6 +15,7 @@ SCHEMAS = {
     "canonical": ROOT / "schemas/v1/canonical-event.schema.json",
     "evidence": ROOT / "schemas/v1/evidence-manifest.schema.json",
     "snapshot": ROOT / "schemas/v1/investigation-snapshot.schema.json",
+    "source": ROOT / "schemas/v1/source-identity.schema.json",
     "phishing": ROOT / "schemas/v1/phishing-simulation-event.schema.json",
 }
 FIXTURES = ROOT / "fixtures/contracts"
