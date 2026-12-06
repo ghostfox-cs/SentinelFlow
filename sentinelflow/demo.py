@@ -23,7 +23,9 @@ def run_demo(session, *, package_out: Path | None = None) -> dict:
     wazuh_path = REFERENCE_CASE / "wazuh.jsonl"
     scenario_path = REFERENCE_CASE / "scenario.json"
 
-    psl_batch = stage_import(session, "psl", psl_path.read_bytes().splitlines(keepends=True), psl_path.name)
+    psl_lines = psl_path.read_bytes().splitlines(keepends=True)
+    psl_lines.extend((REFERENCE_CASE / "smtp-accepted.jsonl").read_bytes().splitlines(keepends=True))
+    psl_batch = stage_import(session, "psl", psl_lines, psl_path.name)
     wazuh_batch = stage_import(session, "wazuh", wazuh_path.read_bytes().splitlines(keepends=True), wazuh_path.name)
     scenario = read_scenario(scenario_path)
     snapshot = build_graph(session, [UUID(psl_batch["batch_id"]), UUID(wazuh_batch["batch_id"])], scenario)

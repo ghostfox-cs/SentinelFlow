@@ -14,13 +14,15 @@ from sentinelflow.evidence import export_evidence_ref, inspect_evidence, stage_s
 from sentinelflow.models import GraphEdge, GraphEdgeEvidence, GraphNode, GraphSnapshot, SnapshotTimeline
 from sentinelflow.serialization import json_line, timestamp
 from sentinelflow.snapshots import (
-    SnapshotIntegrityError, build_snapshot_inputs, snapshot_digest, timeline_rows,
+    SnapshotIntegrityError, build_snapshot_inputs, require_frozen_snapshot, snapshot_digest, snapshot_id_for_digest, timeline_rows,
 )
 from sentinelflow.source_registry import LEGACY_SCOPE, resolve_assignment_alias
 
 GRAPH_VERSION = "1.0.0"
 DIRECT_RULES = {
     "email.submitted": ("message", "submitted_to", "recipient"),
+    "email.delivery_accepted": ("message", "smtp_accepted_for", "recipient"),
+    "email.delivery_rejected": ("message", "smtp_rejected_for", "recipient"),
     "email.reported": ("recipient", "reported", "message"),
     "process.created": ("observer", "started_process", "process"),
 }
@@ -231,7 +233,7 @@ def build_graph(
         for edge in graph["edges"] for ref in edge["evidence_refs"]
     ]
     digest = snapshot_digest(graph, list(enumerate(timeline)), bindings)
-    snapshot_id = uuid5(NAMESPACE_URL, f"sentinelflow:frozen-investigation:1.0.0:{digest}")
+    snapshot_id = snapshot_id_for_digest(digest)
     details = {key: value for key, value in graph.items() if key not in {"nodes", "edges", "evidence"}}
     created = session.scalar(
         pg_insert(GraphSnapshot).values(
@@ -310,8 +312,9 @@ def graph_snapshot(session: Session, snapshot_id: UUID) -> dict | None:
     if snapshot.snapshot_sha256 is not None:
         digest = snapshot_digest(content, [tuple(row) for row in timeline_rows(session, snapshot_id)],
                                  sorted(bindings, key=lambda row: row[:2]))
-        expected_id = uuid5(NAMESPACE_URL, f"sentinelflow:frozen-investigation:1.0.0:{digest}")
-        if not snapshot.sealed or digest != snapshot.snapshot_sha256 or snapshot.id != expected_id:
+        expected_id = snapshot_id_for_digest(digest)
+        if (not snapshot.sealed or content.get("snapshot_status") != "frozen"
+                or digest != snapshot.snapshot_sha256 or snapshot.id != expected_id):
             raise SnapshotIntegrityError("snapshot_digest_mismatch")
     else:
         if snapshot.sealed or snapshot.details.get("snapshot_status") == "frozen":
@@ -325,9 +328,8 @@ def export_snapshot(session: Session, snapshot_id: UUID) -> dict | None:
     graph = graph_snapshot(session, snapshot_id)
     if graph is None:
         return None
-    if graph["snapshot_status"] == "legacy_partial":
-        raise SnapshotIntegrityError("legacy_partial")
-    return {"snapshot": graph, "timeline": [row.details for row in timeline_rows(session, snapshot_id)]}
+    require_frozen_snapshot(graph)
+    return {"snapshot": graph, "timeline": [details for _, details in timeline_rows(session, snapshot_id)]}
 
 
 def export_graph_scenario(session: Session, snapshot_id: UUID) -> bytes | None:

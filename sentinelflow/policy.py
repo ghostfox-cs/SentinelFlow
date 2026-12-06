@@ -5,13 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from sentinelflow.hypotheses import SUSPICIOUS_PROC_RE, contains_injection_payload
-from sentinelflow.models import CanonicalEvent, EvidenceRecord
+from sentinelflow.evidence import canonical_integrity, inspect_evidence
+from sentinelflow.models import CanonicalEvent
 
-POLICY_VERSION = "1.0.0"
+POLICY_VERSION = "1.1.0"
 
 SKILL_CATALOG: dict[str, dict] = {
     "check_source_coverage": {
@@ -84,8 +84,70 @@ class SecurityGuardrails:
         return "allowed", "guardrails_passed"
 
 
+def verify_investigation_evidence(session: Session, snapshot: dict, timeline: list[dict]) -> dict:
+    """Verify frozen evidence against its manifest and the current source bytes."""
+    manifest = snapshot["input_manifest"]
+    entries = {
+        item["evidence_ref"]: item for item in manifest["evidence_index"]
+        if (item["disposition"] in {"accepted", "conflict", "scenario"} or item["event_id"])
+    }
+    refs = (entries.keys() | {item["evidence_ref"] for item in timeline}
+            | {item["evidence_ref"] for item in snapshot["evidence"]})
+    outcomes = {}
+    for ref in sorted(refs):
+        entry = entries.get(ref)
+        if not entry or not entry["manifest_sha256"] or not entry["byte_sha256"]:
+            outcomes[ref] = "missing_frozen_digest"
+            continue
+        detail, raw = inspect_evidence(
+            session, ref, expected_manifest=entry["manifest_sha256"], expected_bytes=entry["byte_sha256"],
+        )
+        outcomes[ref] = "verified" if raw is not None else (detail["reason"] if detail else "missing")
+
+    payloads = {}
+    canonical_failures = []
+    for item in timeline:
+        ref, event_id = item["evidence_ref"], item["event_id"]
+        if outcomes[ref] != "verified" or item["evidence_status_at_build"] != "verified":
+            continue
+        event = session.get(CanonicalEvent, UUID(event_id), populate_existing=True)
+        expected = manifest.get("canonical_event_digests", {}).get(event_id)
+        if (event is None or expected is None or event.canonical_payload_sha256 != expected
+                or canonical_integrity(event)["status"] != "verified"
+                or event.payload["raw_event"]["payload_sha256"].lower() != entries[ref]["byte_sha256"]):
+            canonical_failures.append(ref)
+            outcomes[ref] = "canonical_payload_digest_mismatch"
+        else:
+            payloads[ref] = event.payload
+    return {
+        "evidence_integrity": outcomes,
+        "canonical_failures": canonical_failures,
+        "security_signals": timeline_signals(payloads),
+        "conflict_evidence_refs": sorted(ref for ref, item in entries.items() if item["disposition"] == "conflict"),
+    }
+
+
+def timeline_signals(payloads):
+    scanners = []
+    suspicious = []
+    for ref, payload in payloads.items():
+        attrs = payload["attributes"]
+        if payload["event_type"] == "email.link_accessed" and attrs.get("access_classification") == "suspected_automated":
+            scanners.append(ref)
+        if payload["event_type"] == "process.created":
+            command = " ".join(str(attrs.get(key, "")) for key in ("process_name", "command_line", "image"))
+            if SUSPICIOUS_PROC_RE.search(command):
+                suspicious.append(ref)
+    return {
+        "scanner_evidence_refs": sorted(scanners),
+        "suspicious_process_refs": sorted(suspicious),
+        "benign_only_endpoint": bool(payloads) and not suspicious and not any(
+            item["event_type"].startswith("email.") for item in payloads.values()
+        ),
+    }
+
+
 def execute_readonly_skill(
-    session: Session,
     skill_name: str,
     snapshot: dict,
     timeline: list[dict],
@@ -99,37 +161,11 @@ def execute_readonly_skill(
         return {"gap_count": len(gaps), "gap_reasons": gaps}
 
     if skill_name == "inspect_timeline":
-        scanner_refs = []
-        suspicious_proc_refs = []
-        proc_count = 0
-        for item in timeline:
-            event_id = item.get("event_id")
-            ev_ref = item.get("evidence_ref")
-            if not event_id or not ev_ref:
-                continue
-            canonical = session.get(CanonicalEvent, UUID(event_id))
-            if canonical is None:
-                continue
-            attrs = canonical.payload.get("attributes", {})
-            if canonical.payload.get("event_type") == "email.link_accessed":
-                if attrs.get("access_classification") == "suspected_automated":
-                    scanner_refs.append(ev_ref)
-            if canonical.payload.get("event_type") == "process.created":
-                proc_count += 1
-                cmd = " ".join(str(attrs.get(k, "")) for k in ("process_name", "command_line", "image"))
-                if SUSPICIOUS_PROC_RE.search(cmd):
-                    suspicious_proc_refs.append(ev_ref)
-        observations["timeline_inspected"] = True
-        observations["scanner_evidence_refs"] = sorted(set(scanner_refs))
-        observations["suspicious_process_refs"] = sorted(set(suspicious_proc_refs))
-        if (proc_count > 0 or len(timeline) > 0) and not suspicious_proc_refs and not any(
-            item.get("event_type", "").startswith("email.") for item in timeline
-        ):
-            observations["benign_only_endpoint"] = True
+        observations.update(observations["security_signals"])
         return {
             "timeline_events": len(timeline),
-            "scanner_hits": len(scanner_refs),
-            "suspicious_processes": len(suspicious_proc_refs),
+            "scanner_hits": len(observations["scanner_evidence_refs"]),
+            "suspicious_processes": len(observations["suspicious_process_refs"]),
         }
 
     if skill_name == "expand_entity_neighborhood":
@@ -146,30 +182,15 @@ def execute_readonly_skill(
         return {"assignment_gaps": len(assignment_gaps)}
 
     if skill_name == "inspect_conflicts":
-        batch_ids = [UUID(b) for b in snapshot.get("batch_ids", [])]
-        conflict_refs = []
-        if batch_ids:
-            records = session.scalars(
-                select(EvidenceRecord).where(EvidenceRecord.batch_id.in_(batch_ids))
-            ).all()
-            for rec in records:
-                if rec.manifest.get("disposition") == "conflict":
-                    conflict_refs.append(rec.evidence_ref)
-                    if rec.manifest.get("conflicts_with_ref"):
-                        conflict_refs.append(rec.manifest["conflicts_with_ref"])
-        observations["conflicts_checked"] = True
-        observations["conflict_evidence_refs"] = sorted(set(conflict_refs))
-        return {"conflict_evidence_count": len(conflict_refs)}
+        return {"conflict_evidence_count": len(observations["conflict_evidence_refs"])}
 
     if skill_name == "verify_evidence_ref":
-        refs = [item["evidence_ref"] for item in snapshot.get("evidence", [])]
-        verified_count = 0
-        for ref in refs:
-            rec = session.get(EvidenceRecord, ref)
-            if rec is not None and rec.availability == "retained":
-                verified_count += 1
-        observations["evidence_verified"] = True
-        return {"checked": len(refs), "retained": verified_count}
+        outcomes = observations["evidence_integrity"]
+        return {
+            "checked": len(outcomes),
+            "verified": sum(status == "verified" for status in outcomes.values()),
+            "failed": {ref: status for ref, status in outcomes.items() if status != "verified"},
+        }
 
     raise ValueError(f"Unsupported skill: {skill_name}")
 
@@ -261,7 +282,7 @@ class RuleAdaptivePolicy:
                 if has_blocking_gap or observations.get("scanner_evidence_refs") or observations.get("benign_only_endpoint"):
                     skipped.append({"skill": name, "reason": "skipped_on_non_supported_early_stop"})
                 else:
-                    scored.append((3.0 / cost, name, "verify_live_catalog_retention_before_closure"))
+                    scored.append((3.0 / cost, name, "record_source_byte_and_manifest_checks"))
 
         if not scored:
             return None

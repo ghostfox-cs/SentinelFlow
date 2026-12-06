@@ -22,7 +22,7 @@ from sentinelflow.reasoner import latest_investigation
 from sentinelflow.investigation_security import CASES_PATH, EVIDENCE_PATTERN, RESPONSE_HEADERS
 from sentinelflow.models import EvidenceRecord, CanonicalEvent, GraphEdgeEvidence, GraphNode, GraphSnapshot, SourceImportBatch
 from sentinelflow.serialization import timestamp
-from sentinelflow.snapshots import SnapshotIntegrityError, timeline_rows
+from sentinelflow.snapshots import SnapshotIntegrityError, require_frozen_snapshot, timeline_rows
 from sentinelflow.web import Database
 
 EvidenceRef = Annotated[str, Path(pattern=rf"^{EVIDENCE_PATTERN}$")]
@@ -63,7 +63,7 @@ def _verified_graph(session, snapshot_id):
     try:
         return graph_snapshot(session, snapshot_id)
     except SnapshotIntegrityError as error:
-        _audit_reason(session, "snapshot_digest_mismatch")
+        _audit_reason(session, str(error))
         raise HTTPException(status_code=409, detail=str(error), headers=RESPONSE_HEADERS) from error
 
 
@@ -329,8 +329,12 @@ def evidence_raw(snapshot_id: UUID, evidence_ref: EvidenceRef, session: Database
 
 def _latest_run(session: Session, snapshot_id: UUID) -> dict:
     _case(session, snapshot_id)
-    _verified_graph(session, snapshot_id)
-    run = latest_investigation(session, snapshot_id)
+    try:
+        require_frozen_snapshot(graph_snapshot(session, snapshot_id))
+        run = latest_investigation(session, snapshot_id)
+    except SnapshotIntegrityError as error:
+        _audit_reason(session, str(error))
+        raise HTTPException(status_code=409, detail=str(error), headers=RESPONSE_HEADERS) from error
     if run is None:
         raise HTTPException(status_code=404, detail="No investigation run found for case snapshot")
     return run
@@ -361,8 +365,11 @@ def case_sufficiency(snapshot_id: UUID, session: Database) -> dict:
 def case_package(snapshot_id: UUID, session: Database) -> dict:
     """Export the reproducible Phase 2 investigation package for this snapshot."""
     _case(session, snapshot_id)
-    _verified_graph(session, snapshot_id)
-    package = export_investigation_package(session, snapshot_id)
+    try:
+        package = export_investigation_package(session, snapshot_id)
+    except SnapshotIntegrityError as error:
+        _audit_reason(session, str(error))
+        raise HTTPException(status_code=409, detail=str(error), headers=RESPONSE_HEADERS) from error
     if package is None:
         raise HTTPException(status_code=404, detail="No investigation package found for case snapshot")
     return package

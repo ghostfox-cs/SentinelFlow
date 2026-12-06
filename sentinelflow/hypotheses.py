@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sentinelflow.contracts import validate_event
 from sentinelflow.serialization import json_line
 
-RULESET_VERSION = "1.0.0"
+RULESET_VERSION = "1.1.0"
 SCHEMA_VERSION = "1.0.0"
 
 BLOCKING_GAP_REASONS = frozenset({
@@ -17,6 +18,8 @@ BLOCKING_GAP_REASONS = frozenset({
     "unverified_source_evidence",
     "canonical_payload_digest_mismatch",
     "scenario_assignment_unresolved",
+    "scenario_assignment_missing_or_invalid",
+    "scenario_link_access_unobserved",
     "scenario_not_supplied",
     "scenario_evidence_unavailable",
     "scenario_link_unmatched",
@@ -59,17 +62,16 @@ class CitationVerifier:
     gap_refs: frozenset[str]
 
     @classmethod
-    def from_snapshot(cls, snapshot: dict, timeline: list[dict]) -> CitationVerifier:
-        verified = set()
-        for item in snapshot.get("evidence", []):
-            ref = item.get("evidence_ref")
-            if isinstance(ref, str) and ref:
-                verified.add(ref)
-        for item in timeline:
-            if item.get("evidence_status_at_build") == "verified":
-                ref = item.get("evidence_ref")
-                if isinstance(ref, str) and ref:
-                    verified.add(ref)
+    def from_snapshot(cls, snapshot: dict, timeline: list[dict], live_integrity: dict | None = None) -> CitationVerifier:
+        timeline_refs = {
+            item["evidence_ref"] for item in timeline if item["evidence_status_at_build"] == "verified"
+        }
+        verified = {
+            item["evidence_ref"] for item in snapshot["input_manifest"]["evidence_index"]
+            if item["integrity_at_build"] == "verified" and item["manifest_sha256"] and item["byte_sha256"]
+            and (item["disposition"] in {"scenario", "conflict"} or item["evidence_ref"] in timeline_refs)
+            and (live_integrity is None or live_integrity.get(item["evidence_ref"]) == "verified")
+        }
         gaps = {
             f"gap:{gap['reason']}"
             for gap in snapshot.get("gaps", [])
@@ -107,12 +109,18 @@ def _recommended_evidence_for_gaps(gaps: list[str], has_conflicts: bool, review_
         recs.append("collect missing cross-layer telemetry (endpoint Sysmon/Wazuh or email gateway records)")
     if "scenario_assignment_unresolved" in gaps or "scenario_not_supplied" in gaps:
         recs.append("obtain authoritative asset-to-user assignment or CMDB ownership record for the observation window")
-    if "unverified_source_evidence" in gaps or "canonical_payload_digest_mismatch" in gaps or "scenario_evidence_unavailable" in gaps:
+    if "unverified_source_evidence" in gaps or "canonical_payload_digest_mismatch" in gaps or "scenario_evidence_unavailable" in gaps or "live_source_integrity_unverified" in gaps:
         recs.append("re-acquire intact original source bytes and verify SHA-256 against authoritative log store")
     if "process_creation_unobserved" in gaps:
         recs.append("collect Sysmon Event ID 1 process creation logs for the observed network-connecting process")
     if "network_connection_unobserved" in gaps:
         recs.append("collect network/proxy/DNS telemetry for the observed process execution window")
+    if "smtp_acceptance_unobserved" in gaps:
+        recs.append("collect SMTP acceptance for the scoped message and recipient")
+    if "independent_corroboration_unobserved" in gaps:
+        recs.append("collect an additional telemetry source tied to the same scoped activity")
+    if "scoped_investigation_chain_unverified" in gaps:
+        recs.append("join access, assignment, process creation and network telemetry for the same scoped entities")
     if "scenario_link_unmatched" in gaps or "scenario_link_ambiguous" in gaps:
         recs.append("verify message-id and tracking link mapping in email gateway audit logs")
     if has_conflicts:
@@ -124,6 +132,72 @@ def _recommended_evidence_for_gaps(gaps: list[str], has_conflicts: bool, review_
     if not recs:
         recs.append("collect additional independent endpoint and identity telemetry for the target window")
     return recs
+
+
+def _phishing_chain(edge_by_type, timeline, scanner_refs):
+    """Find SMTP acceptance, link access and host activity on one ordered, scoped path."""
+    events = {item["evidence_ref"]: item for item in timeline if item["occurred_at"]}
+    scanners = set(scanner_refs)
+
+    def event_times(edge, event_type, *entities):
+        return [
+            (ref, datetime.fromisoformat(events[ref]["occurred_at"]))
+            for ref in edge["evidence_refs"] if ref in events and ref not in scanners
+            and events[ref]["event_type"] == event_type
+            and set(entities).issubset(events[ref]["entity_ids"])
+        ]
+
+    assignments = {edge["from"]: edge["to"] for edge in edge_by_type.get("assigned_to", [])}
+    links = {}
+    for edge in edge_by_type.get("link_access_observed", []):
+        links.setdefault(edge["from"], []).append(edge)
+    processes = {}
+    for edge in edge_by_type.get("started_process", []):
+        processes.setdefault(edge["from"], []).append(edge)
+    connections = {}
+    for edge in edge_by_type.get("network_connection_observed", []):
+        connections.setdefault(edge["from"], []).append(edge)
+    def endpoint_activity(host, access_at):
+        for started in processes.get(host, []):
+            process = started["to"]
+            for process_ref, process_at in event_times(started, "process.created", host, process):
+                if not timedelta(0) <= process_at - access_at <= timedelta(minutes=5):
+                    continue
+                for network in connections.get(process, []):
+                    for connection_ref, connection_at in event_times(network, "network.connection", process):
+                        if timedelta(0) <= connection_at - process_at <= timedelta(minutes=5):
+                            return {process_ref, connection_ref}
+        return set()
+
+    for delivery in edge_by_type.get("smtp_accepted_for", []):
+        message, recipient = delivery["from"], delivery["to"]
+        host = assignments.get(recipient)
+        if host is None:
+            continue
+        accepted = event_times(delivery, "email.delivery_accepted", message, recipient)
+        for link in links.get(message, []):
+            for access_ref, access_at in event_times(link, "email.link_accessed", message, recipient):
+                accepted_ref = next((ref for ref, at in accepted if at <= access_at), None)
+                if accepted_ref:
+                    endpoint_refs = endpoint_activity(host, access_at)
+                    if endpoint_refs:
+                        return {accepted_ref, access_ref, *endpoint_refs}
+    return set()
+
+
+def _independent_sources(snapshot, refs):
+    """Require independent telemetry producers and byte-distinct observations."""
+    origins = {}
+    for item in snapshot["input_manifest"]["evidence_index"]:
+        if item["evidence_ref"] not in refs or item["disposition"] != "accepted":
+            continue
+        origin = item["origin"] or {}
+        identity = origin.get("identity") or {}
+        connector = origin.get("connector")
+        producer = identity.get("registration_id") or origin.get("source_instance_id")
+        if connector and producer and item["byte_sha256"]:
+            origins.setdefault((connector, producer), set()).add(item["byte_sha256"])
+    return len(origins) >= 2 and len(set().union(*origins.values())) >= 2
 
 
 def evaluate_hypotheses_and_sufficiency(
@@ -140,7 +214,10 @@ def evaluate_hypotheses_and_sufficiency(
 ) -> tuple[list[dict], list[dict], dict, list[str]]:
     """Build grounded claims, update competing hypotheses, and run the sufficiency gate."""
     snapshot_id = str(snapshot["snapshot_id"])
-    edges = snapshot.get("edges", []) if use_graph else []
+    edges = [
+        edge for edge in snapshot["edges"] if edge["evidence_refs"]
+        and all(ref in verifier.verified_refs for ref in edge["evidence_refs"])
+    ] if use_graph else []
     gaps = snapshot.get("gaps", [])
     review = snapshot.get("review", [])
     evidence_items = snapshot.get("evidence", [])
@@ -155,7 +232,7 @@ def evaluate_hypotheses_and_sufficiency(
         | (expected_connectors - set(connectors_present) - ({"psl"} if "phishing_simulation_lab" in connectors_present else set()))
     )
 
-    times = sorted(item["occurred_at"] for item in timeline if item.get("occurred_at"))
+    times = [item["occurred_at"] for item in timeline if item.get("occurred_at")]
     observed_scope = {
         "connectors_present": connectors_present,
         "connectors_missing": connectors_missing,
@@ -208,18 +285,13 @@ def evaluate_hypotheses_and_sufficiency(
     for edge in edges:
         edge_by_type.setdefault(edge["type"], []).append(edge)
 
-    event_types_present = {item.get("event_type") for item in timeline}
-    verified_timeline_refs = {
-        item["event_type"]: [
-            ev["evidence_ref"] for ev in timeline
-            if ev.get("event_type") == item.get("event_type") and ev.get("evidence_status_at_build") == "verified"
-        ]
-        for item in timeline
-    }
+    verified_timeline = [item for item in timeline if item["evidence_ref"] in verifier.verified_refs]
+    verified_timeline_refs = {}
+    for item in verified_timeline:
+        verified_timeline_refs.setdefault(item["event_type"], []).append(item["evidence_ref"])
 
-    has_email_delivery = bool(edge_by_type.get("submitted_to")) if use_graph else bool(verified_timeline_refs.get("email.submitted"))
+    has_email_delivery = bool(edge_by_type.get("smtp_accepted_for")) if use_graph else bool(verified_timeline_refs.get("email.delivery_accepted"))
     has_link_access = bool(edge_by_type.get("link_access_observed")) if use_graph else bool(verified_timeline_refs.get("email.link_accessed"))
-    has_assignment = bool(edge_by_type.get("assigned_to")) if use_graph else False
     has_process = bool(edge_by_type.get("started_process")) if use_graph else bool(verified_timeline_refs.get("process.created"))
     has_network = bool(edge_by_type.get("network_connection_observed")) if use_graph else bool(verified_timeline_refs.get("network.connection"))
 
@@ -228,34 +300,51 @@ def evaluate_hypotheses_and_sufficiency(
     suspicious_proc_refs = observations.get("suspicious_process_refs", [])
     benign_only_endpoint = bool(observations.get("benign_only_endpoint", False))
 
-    # Grounded claims for endpoint_compromise
+    scoped_refs = _phishing_chain(edge_by_type, verified_timeline, scanner_refs) if use_graph else set()
+    if scoped_refs:
+        assignment_refs = {
+            ref for edge in edge_by_type.get("assigned_to", []) for ref in edge["evidence_refs"]
+        }
+        add_claim(
+            "endpoint_compromise", "supporting", "derived",
+            "SMTP acceptance, link access and endpoint activity form an ordered chain across scoped entities.",
+            sorted(scoped_refs | assignment_refs),
+            {"method": "scoped_phishing_chain", "version": RULESET_VERSION},
+        )
+
+    # Record observed facts even when the evidence cannot establish the full chain.
     if use_graph:
-        for edge_type, label in (
-            ("submitted_to", "Email submission to recipient observed"),
-            ("link_access_observed", "Link access to referenced URL observed"),
-            ("assigned_to", "Recipient explicitly assigned to target host"),
-            ("started_process", "Process creation observed on endpoint host"),
-            ("network_connection_observed", "Outbound network connection observed from endpoint process"),
+        for edge_type, claim_type, label in (
+            ("submitted_to", "contextual", "Email submission to recipient observed"),
+            ("smtp_accepted_for", "supporting", "SMTP server accepted the message for the recipient"),
+            ("smtp_rejected_for", "contextual", "SMTP server rejected the message for the recipient"),
+            ("link_access_observed", "supporting", "Link access to referenced URL observed"),
+            ("assigned_to", "supporting", "Recipient explicitly assigned to target host"),
+            ("started_process", "supporting", "Process creation observed on endpoint host"),
+            ("network_connection_observed", "supporting", "Network connection observed for endpoint process"),
         ):
             for edge in edge_by_type.get(edge_type, []):
                 add_claim(
                     "endpoint_compromise",
-                    "supporting",
+                    "contextual" if scoped_refs and edge_type != "assigned_to"
+                    and not (scoped_refs & set(edge["evidence_refs"])) else claim_type,
                     edge["basis"],
                     f"{label} ({edge_type}).",
                     edge["evidence_refs"],
                     edge.get("derivation"),
                 )
     else:
-        for ev_type, label in (
-            ("email.submitted", "Email submission event observed in timeline"),
-            ("email.link_accessed", "Link access event observed in timeline"),
-            ("process.created", "Process creation event observed in timeline"),
-            ("network.connection", "Network connection event observed in timeline"),
+        for ev_type, claim_type, label in (
+            ("email.submitted", "contextual", "Email submission event observed in timeline"),
+            ("email.delivery_accepted", "supporting", "SMTP acceptance event observed in timeline"),
+            ("email.delivery_rejected", "contextual", "SMTP rejection event observed in timeline"),
+            ("email.link_accessed", "supporting", "Link access event observed in timeline"),
+            ("process.created", "supporting", "Process creation event observed in timeline"),
+            ("network.connection", "supporting", "Network connection event observed in timeline"),
         ):
             refs = verified_timeline_refs.get(ev_type, [])
             if refs:
-                add_claim("endpoint_compromise", "supporting", "direct_observation", f"{label}.", refs[:4])
+                add_claim("endpoint_compromise", claim_type, "direct_observation", f"{label}.", refs[:4])
 
     if suspicious_proc_refs:
         add_claim(
@@ -280,7 +369,7 @@ def evaluate_hypotheses_and_sufficiency(
             "benign_routine",
             "supporting",
             "direct_observation",
-            "Automated security scanner access explains observed URL hit without user compromise.",
+            "Suspected automated scanner access is a plausible explanation for the observed URL hit.",
             scanner_refs,
         )
 
@@ -303,12 +392,13 @@ def evaluate_hypotheses_and_sufficiency(
         )
 
     review_reasons = {item.get("reason") for item in review if isinstance(item, dict)}
+    node_refs = {node["entity_id"]: node["evidence_refs"] for node in snapshot["nodes"]}
     for item in review:
         reason = item.get("reason")
-        item_refs = [ref for ref in item.get("evidence_refs", []) if ref in verifier.verified_refs]
-        if not item_refs and verified_timeline_refs:
-            first_refs = next((refs for refs in verified_timeline_refs.values() if refs), [])
-            item_refs = first_refs[:2]
+        refs = set(item.get("evidence_refs", []))
+        for entity_id in item.get("entity_ids", []):
+            refs.update(node_refs.get(entity_id, []))
+        item_refs = sorted(refs & verifier.verified_refs)
         if reason in {"shared_ip", "same_account_name", "nearby_cross_source_events"} and item_refs:
             add_claim(
                 "false_correlation",
@@ -320,7 +410,7 @@ def evaluate_hypotheses_and_sufficiency(
             )
             add_claim(
                 "endpoint_compromise",
-                "refuting",
+                "contextual" if reason == "nearby_cross_source_events" else "refuting",
                 "derived",
                 f"Attribution ambiguity ({reason}) weakens direct compromise inference.",
                 item_refs,
@@ -370,25 +460,43 @@ def evaluate_hypotheses_and_sufficiency(
         and "psl" not in connectors_present
         and "phishing_simulation_lab" not in connectors_present
     )
+    effective_blocking_gaps = [
+        gap["reason"] for gap in gaps
+        if gap["reason"] in BLOCKING_GAP_REASONS
+        and not (is_endpoint_only_real and (
+            gap["reason"] in {"scenario_not_supplied", "process_creation_unobserved", "network_connection_unobserved"}
+            or (gap["reason"] == "source_evidence_unavailable" and gap.get("connector") in {"psl", "wazuh"})
+        ))
+    ]
+    if any(status != "verified" for status in observations["evidence_integrity"].values()):
+        effective_blocking_gaps.append("live_source_integrity_unverified")
+    if observations["canonical_failures"]:
+        effective_blocking_gaps.append("canonical_payload_digest_mismatch")
     if is_endpoint_only_real:
-        # For endpoint-only real telemetry (OTRF APT29), ignore scenario_not_supplied & psl unavailable
-        effective_blocking_gaps = [
-            g for g in blocking_gap_reasons
-            if g not in {"scenario_not_supplied", "source_evidence_unavailable", "network_connection_unobserved", "process_creation_unobserved"}
-        ]
-        key_facts_grounded = bool(suspicious_proc_refs) or (has_process and has_network and not benign_only_endpoint)
+        key_facts_grounded = bool(suspicious_proc_refs)
+        corroboration_refs = set()  # The endpoint-only input has no cross-source entity linkage.
     else:
-        effective_blocking_gaps = list(blocking_gap_reasons)
+        if not has_email_delivery:
+            effective_blocking_gaps.append("smtp_acceptance_unobserved")
         if use_graph:
-            key_facts_grounded = has_email_delivery and has_link_access and has_assignment and has_process and has_network
+            corroboration_refs = scoped_refs
+            key_facts_grounded = bool(corroboration_refs)
+            if not key_facts_grounded and has_email_delivery and has_link_access and not scanner_refs:
+                effective_blocking_gaps.append("scoped_investigation_chain_unverified")
         else:
             key_facts_grounded = has_email_delivery and has_link_access and has_process and has_network
+            corroboration_refs = {
+                ref for event_type in ("email.delivery_accepted", "email.link_accessed", "process.created", "network.connection")
+                for ref in verified_timeline_refs.get(event_type, [])
+            }
 
-    source_coverage_complete = len(effective_blocking_gaps) == 0
+    independent_corroboration = _independent_sources(snapshot, corroboration_refs)
+    if key_facts_grounded and not independent_corroboration:
+        effective_blocking_gaps.append("independent_corroboration_unobserved")
+    effective_blocking_gaps = sorted(set(effective_blocking_gaps))
+    source_coverage_complete = not effective_blocking_gaps
     supporting_claims = [c for c in claims_by_hyp["endpoint_compromise"] if c["claim_type"] == "supporting"]
     refuting_claims = [c for c in claims_by_hyp["endpoint_compromise"] if c["claim_type"] == "refuting"]
-    distinct_support_refs = {ref for c in supporting_claims for ref in c["evidence_refs"] if not ref.startswith("gap:")}
-    independent_corroboration = len(distinct_support_refs) >= 2
     has_conflicts = bool(conflict_refs)
     has_ambiguity_refutation = bool(scanner_refs) or bool(review_reasons & {"shared_ip", "same_account_name"})
     no_unresolved_conflicts = not has_conflicts and not has_ambiguity_refutation
@@ -410,7 +518,7 @@ def evaluate_hypotheses_and_sufficiency(
             verdict = "not_supported_by_current_evidence"
             recommended = []
     else:
-        if benign_only_endpoint and source_coverage_complete and not suspicious_proc_refs:
+        if benign_only_endpoint and source_coverage_complete and not suspicious_proc_refs and not has_conflicts:
             verdict = "not_supported_by_current_evidence"
             recommended = []
         elif not source_coverage_complete or has_conflicts or (bool(review_reasons & {"shared_ip", "same_account_name"}) and key_facts_grounded):
@@ -422,7 +530,7 @@ def evaluate_hypotheses_and_sufficiency(
         elif all(checklist.values()) and supporting_claims:
             verdict = "supported"
             recommended = []
-        elif not has_process and not has_network and source_coverage_complete:
+        elif not has_process and not has_network and source_coverage_complete and not is_endpoint_only_real:
             verdict = "not_supported_by_current_evidence"
             recommended = []
         else:
@@ -453,7 +561,7 @@ def evaluate_hypotheses_and_sufficiency(
                 summary = "Endpoint compromise cannot be confirmed due to missing coverage, conflicts, or attribution ambiguity."
                 open_q = recommended
             expected_obs = [
-                "verified email delivery and link interaction (phishing scenario)",
+                "verified SMTP acceptance and link access (phishing scenario)",
                 "authoritative host assignment",
                 "verified endpoint process creation and network activity",
             ]
@@ -484,7 +592,7 @@ def evaluate_hypotheses_and_sufficiency(
                 summary = f"Visibility gaps or conflicts ({', '.join(effective_blocking_gaps or ['conflict'])}) block definitive closure."
             else:
                 status = "refuted"
-                summary = "Required telemetry sources and digests were verified for this investigation scope."
+                summary = "No blocking source coverage gaps were identified in the observed scope."
             expected_obs = ["missing source connector", "unverified source bytes", "unresolved assignment"]
             open_q = recommended if status == "supported" else []
         else:

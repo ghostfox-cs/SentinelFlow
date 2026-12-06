@@ -23,9 +23,10 @@ from sentinelflow.policy import (
     SecurityGuardrails,
     SkillRequest,
     execute_readonly_skill,
+    verify_investigation_evidence,
 )
 from sentinelflow.serialization import timestamp
-from sentinelflow.snapshots import timeline_rows
+from sentinelflow.snapshots import SnapshotIntegrityError, require_frozen_snapshot, timeline_rows
 
 
 class InvestigationReasoner(Protocol):
@@ -97,14 +98,15 @@ def run_investigation(
     snapshot = graph_snapshot(session, snapshot_id)
     if snapshot is None:
         return None
-    timeline = [row.details for row in timeline_rows(session, snapshot_id)]
-    verifier = CitationVerifier.from_snapshot(snapshot, timeline)
+    require_frozen_snapshot(snapshot)
+    timeline = [details for _, details in timeline_rows(session, snapshot_id)]
+    observations = verify_investigation_evidence(session, snapshot, timeline)
+    verifier = CitationVerifier.from_snapshot(snapshot, timeline, observations["evidence_integrity"])
     active_reasoner = reasoner or DeterministicRuleReasoner(fixed_order=fixed_order, use_graph=use_graph)
     guardrails = SecurityGuardrails(allowed_snapshot_id=snapshot_id, budget_limit=budget_limit)
 
     run_id = uuid4()
     created_at = datetime.now(UTC)
-    observations: dict = {}
     executed: set[str] = set()
     budget_used = 0
     action_records: list[dict] = []
@@ -121,7 +123,7 @@ def run_investigation(
         if decision == "allowed":
             budget_used += SKILL_CATALOG[request.skill_name]["cost"]
             executed.add(request.skill_name)
-            result_summary = execute_readonly_skill(session, request.skill_name, snapshot, timeline, observations)
+            result_summary = execute_readonly_skill(request.skill_name, snapshot, timeline, observations)
         action_records.append({
             "id": uuid4(),
             "step_index": step_index,
@@ -144,6 +146,7 @@ def run_investigation(
             break
 
     extra_claims = active_reasoner.propose_extra_claims(snapshot, observations)
+    observations.update(observations["security_signals"])
     hypotheses, claims, sufficiency, rejected_claims = evaluate_hypotheses_and_sufficiency(
         run_id=run_id,
         snapshot=snapshot,
@@ -255,6 +258,8 @@ def latest_investigation(session: Session, snapshot_id: UUID) -> dict | None:
     )
     if run is None:
         return None
+    if run.ruleset_version == "1.0.0":
+        raise SnapshotIntegrityError("investigation_rerun_required")
     hypotheses = [
         row.details
         for row in session.scalars(

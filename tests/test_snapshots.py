@@ -17,6 +17,8 @@ from sentinelflow.ingestion import export_canonical, stage_import
 from sentinelflow.investigation import CASES_PATH
 from sentinelflow.main import create_app
 from sentinelflow.models import CanonicalEvent, GraphSnapshot, SnapshotTimeline
+from sentinelflow.packages import export_investigation_package
+from sentinelflow.reasoner import run_investigation
 from sentinelflow.snapshots import SnapshotIntegrityError, snapshot_digest
 
 FIXTURE = Path("fixtures/contracts/cases/awareness-001")
@@ -101,9 +103,17 @@ def test_0006_snapshot_id_remains_readable_as_legacy(postgres_url, monkeypatch):
             assert legacy["snapshot_id"] == str(snapshot_id)
             assert legacy["snapshot_status"] == "legacy_partial"
             assert legacy["snapshot_sha256"] is None
+            with pytest.raises(SnapshotIntegrityError, match="frozen_snapshot_required"):
+                run_investigation(session, snapshot_id)
+            with pytest.raises(SnapshotIntegrityError, match="frozen_snapshot_required"):
+                export_investigation_package(session, snapshot_id)
             new = build_graph(session, [batch], supersedes_snapshot_id=snapshot_id)
             assert new["snapshot_status"] == "frozen"
             assert new["supersedes_snapshot_id"] == str(snapshot_id)
+        with TestClient(create_app(postgres_url), base_url="http://localhost") as client:
+            assert client.get(f"{CASES_PATH}/{snapshot_id}/graph").status_code == 200
+            for resource in ("hypotheses", "claims", "sufficiency", "package"):
+                assert client.get(f"{CASES_PATH}/{snapshot_id}/{resource}").status_code == 409
     finally:
         engine.dispose()
 

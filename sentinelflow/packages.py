@@ -9,18 +9,19 @@ from sqlalchemy.orm import Session
 
 from sentinelflow import __version__ as APP_VERSION
 from sentinelflow.contracts import validate_event
-from sentinelflow.graph import graph_snapshot
+from sentinelflow.graph import export_snapshot
+from sentinelflow.hypotheses import CitationVerifier, UngroundedClaimError
 from sentinelflow.reasoner import latest_investigation
 from sentinelflow.serialization import json_line
-from sentinelflow.snapshots import code_revision
+from sentinelflow.snapshots import code_revision, snapshot_digest, snapshot_id_for_digest
 
-PACKAGE_SCHEMA_VERSION = "1.0.0"
-PACKAGE_DOMAIN = b"sentinelflow:investigation-package:1.0.0\n"
+PACKAGE_SCHEMA_VERSION = "1.1.0"
 
 
 def _package_digest(body: dict) -> str:
     payload = {key: value for key, value in body.items() if key != "package_sha256"}
-    return sha256(PACKAGE_DOMAIN + json_line(payload)).hexdigest()
+    domain = f"sentinelflow:investigation-package:{body['schema_version']}\n".encode("ascii")
+    return sha256(domain + json_line(payload)).hexdigest()
 
 
 def _render_markdown(snapshot: dict, run: dict) -> str:
@@ -58,10 +59,11 @@ def _render_markdown(snapshot: dict, run: dict) -> str:
 
 
 def export_investigation_package(session: Session, snapshot_id: UUID) -> dict | None:
-    """Assemble and sign (SHA-256) a self-contained reproducible investigation package."""
-    snapshot = graph_snapshot(session, snapshot_id)
-    if snapshot is None:
+    """Export the frozen investigation with an independently recomputable checksum."""
+    frozen = export_snapshot(session, snapshot_id)
+    if frozen is None:
         return None
+    snapshot = frozen["snapshot"]
     run = latest_investigation(session, snapshot_id)
     if run is None:
         return None
@@ -69,7 +71,7 @@ def export_investigation_package(session: Session, snapshot_id: UUID) -> dict | 
         "schema_version": PACKAGE_SCHEMA_VERSION,
         "run_id": run["run_id"],
         "snapshot_id": snapshot["snapshot_id"],
-        "snapshot_sha256": snapshot["snapshot_sha256"] or ("0" * 64),
+        "snapshot_sha256": snapshot["snapshot_sha256"],
         "case_id": snapshot.get("case_id"),
         "versions": {
             "application": APP_VERSION,
@@ -82,7 +84,8 @@ def export_investigation_package(session: Session, snapshot_id: UUID) -> dict | 
         "hypotheses": run["hypotheses"],
         "claims": run["claims"],
         "actions": run["actions"],
-        "evidence_index": snapshot.get("input_manifest", {}).get("evidence_index") or snapshot.get("evidence", []),
+        "evidence_index": snapshot["input_manifest"]["evidence_index"],
+        **frozen,
         "report_markdown": _render_markdown(snapshot, run),
     }
     package = {"package_sha256": _package_digest(body), **body}
@@ -90,33 +93,98 @@ def export_investigation_package(session: Session, snapshot_id: UUID) -> dict | 
     return package
 
 
-def verify_investigation_package(package: dict) -> dict:
-    """Offline replay check of package digest, schema contract, and claim citation grounding."""
-    validate_event("package", package)
-    expected_digest = _package_digest(package)
-    digest_ok = package.get("package_sha256") == expected_digest
-
-    known_refs = {
-        item.get("evidence_ref")
-        for item in package.get("evidence_index", [])
-        if isinstance(item, dict) and item.get("evidence_ref")
+def _verify_frozen_snapshot(package):
+    snapshot, timeline = package["snapshot"], package["timeline"]
+    validate_event("snapshot", {"snapshot": snapshot, "timeline": timeline})
+    content = {
+        key: value for key, value in snapshot.items()
+        if key not in {"snapshot_id", "created_at", "snapshot_sha256"}
     }
-    ungrounded = []
-    for claim in package.get("claims", []):
-        validate_event("claim", claim)
-        refs = claim.get("evidence_refs", [])
-        for ref in refs:
-            if not ref.startswith("gap:") and ref not in known_refs:
-                ungrounded.append({"claim_id": claim["claim_id"], "evidence_ref": ref})
+    evidence = {item["evidence_ref"]: item for item in snapshot["evidence"]}
+    bindings = [
+        [edge["edge_id"], ref, evidence[ref].get("event_id"), evidence[ref]]
+        for edge in snapshot["edges"] for ref in edge["evidence_refs"]
+    ]
+    digest = snapshot_digest(content, list(enumerate(timeline)), sorted(bindings, key=lambda row: row[:2]))
+    return (
+        digest == snapshot["snapshot_sha256"] == package["snapshot_sha256"]
+        and str(snapshot_id_for_digest(digest)) == snapshot["snapshot_id"] == package["snapshot_id"]
+        and snapshot["case_id"] == package["case_id"]
+        and snapshot["input_manifest"]["evidence_index"] == package["evidence_index"]
+        and snapshot["input_manifest"]["selected_event_ids"] == [item["event_id"] for item in timeline]
+    )
 
-    validate_event("sufficiency", package["sufficiency"])
-    for hyp in package.get("hypotheses", []):
+
+def _verify_run_links(package):
+    run_id, snapshot_id = package["run_id"], package["snapshot_id"]
+    sufficiency = package["sufficiency"]
+    validate_event("sufficiency", sufficiency)
+    claims = {item["claim_id"]: item for item in package["claims"]}
+    hypotheses = {}
+    for hyp in package["hypotheses"]:
         validate_event("hypothesis", hyp)
+        hypotheses[hyp["hypothesis_id"]] = hyp
+    if (len(hypotheses) != len(package["hypotheses"]) or len(claims) != len(package["claims"])
+            or any(item["run_id"] != run_id or item["snapshot_id"] != snapshot_id
+                   for item in [sufficiency, *hypotheses.values(), *claims.values()])):
+        return False
+    linked = {hyp_id: set() for hyp_id in hypotheses}
+    for claim_id, claim in claims.items():
+        if claim["hypothesis_id"] not in linked:
+            return False
+        linked[claim["hypothesis_id"]].add(claim_id)
+    if any(set(hyp["claim_ids"]) != linked[hyp_id] for hyp_id, hyp in hypotheses.items()):
+        return False
 
-    return {
-        "passed": digest_ok and not ungrounded,
+    targets = [hyp for hyp in hypotheses.values() if hyp["kind"] == sufficiency["target_hypothesis_kind"]]
+    if len(targets) != 1:
+        return False
+    target = targets[0]
+    for claim_type in ("supporting", "refuting"):
+        expected = {claim_id for claim_id in target["claim_ids"] if claims[claim_id]["claim_type"] == claim_type}
+        if set(sufficiency[f"{claim_type}_claim_ids"]) != expected:
+            return False
+    if sufficiency["verdict"] == "supported":
+        return target["status"] == "supported" and all(sufficiency["checklist"].values())
+    return target["status"] in {
+        "needs_verification": {"inconclusive"},
+        "not_supported_by_current_evidence": {"refuted", "withdrawn"},
+    }[sufficiency["verdict"]]
+
+
+def verify_investigation_package(package: dict, *, expected_snapshot_sha256: str | None = None) -> dict:
+    """Verify package and frozen snapshot content offline, with an optional trusted snapshot digest."""
+    validate_event("package", package)
+    digest_ok = package["package_sha256"] == _package_digest(package)
+    result = {
+        "passed": False,
         "digest_verified": digest_ok,
-        "claim_count": len(package.get("claims", [])),
-        "ungrounded_citations": ungrounded,
-        "verdict": package["sufficiency"]["verdict"],
+        "snapshot_verified": False,
+        "run_links_verified": False,
+        "claim_count": len(package["claims"]),
+        "ungrounded_citations": [],
+        "verdict": package["sufficiency"].get("verdict"),
+    }
+    if package["schema_version"] == "1.0.0":
+        return {**result, "reason": "legacy_package_missing_snapshot_and_timeline"}
+
+    try:
+        snapshot_ok = _verify_frozen_snapshot(package)
+        verifier = CitationVerifier.from_snapshot(package["snapshot"], package["timeline"])
+        for claim in package["claims"]:
+            validate_event("claim", claim)
+            try:
+                verifier.verify_claim(claim)
+            except UngroundedClaimError as error:
+                result["ungrounded_citations"].append({"claim_id": claim["claim_id"], "reason": str(error)})
+        links_ok = _verify_run_links(package)
+    except (KeyError, TypeError):
+        return {**result, "reason": "invalid_snapshot_or_investigation_structure"}
+    trusted_ok = expected_snapshot_sha256 is None or package["snapshot_sha256"] == expected_snapshot_sha256
+    return {
+        **result,
+        "passed": digest_ok and snapshot_ok and links_ok and trusted_ok and not result["ungrounded_citations"],
+        "snapshot_verified": snapshot_ok,
+        "run_links_verified": links_ok,
+        "matches_expected_snapshot_sha256": trusted_ok if expected_snapshot_sha256 is not None else None,
     }
