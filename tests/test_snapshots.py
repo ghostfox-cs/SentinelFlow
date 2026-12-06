@@ -11,9 +11,9 @@ from sqlalchemy.exc import DBAPIError
 
 from sentinelflow.contracts import ROOT
 from sentinelflow.database import make_engine, make_session_factory
-from sentinelflow.evidence import change_evidence
+from sentinelflow.evidence import EvidenceIntegrityError, change_evidence, verify_evidence
 from sentinelflow.graph import build_graph, export_snapshot, graph_snapshot
-from sentinelflow.ingestion import stage_import
+from sentinelflow.ingestion import export_canonical, stage_import
 from sentinelflow.investigation import CASES_PATH
 from sentinelflow.main import create_app
 from sentinelflow.models import CanonicalEvent, GraphSnapshot, SnapshotTimeline
@@ -45,6 +45,7 @@ def test_concurrent_publish_and_reproduce_after_source_changes(postgres_url):
         with sessions.begin() as session:
             assert session.scalar(select(func.count()).select_from(GraphSnapshot)) == 1
             frozen = export_snapshot(session, snapshot_id)
+            session.execute(text("SET LOCAL session_replication_role = replica"))
             event = session.get(CanonicalEvent, UUID(frozen["timeline"][0]["event_id"]))
             event.payload = {**event.payload, "event_type": "edited.after.build"}
             new = build_graph(session, [batch], supersedes_snapshot_id=snapshot_id)
@@ -103,5 +104,49 @@ def test_0006_snapshot_id_remains_readable_as_legacy(postgres_url, monkeypatch):
             new = build_graph(session, [batch], supersedes_snapshot_id=snapshot_id)
             assert new["snapshot_status"] == "frozen"
             assert new["supersedes_snapshot_id"] == str(snapshot_id)
+    finally:
+        engine.dispose()
+
+def test_canonical_integrity_blocks_changes_and_preserves_frozen_content(postgres_url):
+    engine = make_engine(postgres_url)
+    sessions = make_session_factory(engine)
+    try:
+        with sessions.begin() as session:
+            first = (FIXTURE / "wazuh.jsonl").read_bytes().splitlines()[0]
+            batch = UUID(stage_import(session, "wazuh", [first], "digest.jsonl")["batch_id"])
+            original = build_graph(session, [batch])
+            snapshot_id = UUID(original["snapshot_id"])
+            frozen = export_snapshot(session, snapshot_id)
+            event_id = UUID(frozen["timeline"][0]["event_id"])
+            integrity = verify_evidence(session, batch)["records"][0]["canonical_integrity"]
+            assert integrity["status"] == "verified" and integrity["digest_origin"] == "at_ingest"
+            assert original["input_manifest"]["canonical_event_digests"][str(event_id)] == integrity["expected_sha256"]
+
+        for statement in (
+            update(CanonicalEvent).where(CanonicalEvent.id == event_id).values(payload={}),
+            text("DELETE FROM canonical_events"),
+            text("TRUNCATE canonical_events CASCADE"),
+        ):
+            with pytest.raises(DBAPIError, match="canonical event is immutable"):
+                with sessions.begin() as session:
+                    session.execute(statement)
+
+        with sessions.begin() as session:
+            session.execute(text("SET LOCAL session_replication_role = replica"))
+            event = session.get(CanonicalEvent, event_id)
+            event.payload = {**event.payload, "event_type": "changed.after.import"}
+            session.flush()
+            report = verify_evidence(session, batch)
+            assert report["status"] == "failed"
+            record = report["records"][0]
+            assert record["stored"]["status"] == "verified"
+            assert record["canonical_integrity"]["status"] == "mismatch"
+            with pytest.raises(EvidenceIntegrityError, match="canonical_payload_digest_mismatch"):
+                export_canonical(session, batch)
+
+            new = build_graph(session, [batch], supersedes_snapshot_id=snapshot_id)
+            assert not new["edges"] and not new["input_manifest"]["selected_event_ids"]
+            assert {"reason": "canonical_payload_digest_mismatch", "event_ids": [str(event_id)]} in new["gaps"]
+            assert export_snapshot(session, snapshot_id) == frozen
     finally:
         engine.dispose()

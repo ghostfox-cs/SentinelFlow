@@ -15,13 +15,33 @@ from sentinelflow.evidence_manifest import manifest_digest, scenario_manifest, s
 from sentinelflow.models import (
     CanonicalEvent, EvidenceAudit, EvidenceRecord, EvidenceVerification, SourceImportBatch, SourceImportRow,
 )
-from sentinelflow.serialization import source_line_bytes, timestamp
+from sentinelflow.serialization import canonical_payload_digest, source_line_bytes, timestamp
 
 DIGEST = re.compile(r"[0-9a-fA-F]{64}")
 
 
 class EvidenceIntegrityError(ValueError):
     """The selected bytes do not match the canonical evidence reference."""
+
+
+class CanonicalIntegrityError(EvidenceIntegrityError):
+    """A normalized event does not match its recorded content digest."""
+
+
+def canonical_integrity(event: CanonicalEvent) -> dict:
+    expected = event.canonical_payload_sha256
+    actual = canonical_payload_digest(event.id, event.origin_batch_id, event.origin_line_number, event.payload)
+    return {
+        "status": "verified" if expected == actual else "mismatch",
+        "expected_sha256": expected,
+        "actual_sha256": actual,
+        "digest_origin": event.canonical_digest_origin,
+    }
+
+
+def require_canonical_integrity(event: CanonicalEvent) -> None:
+    if canonical_integrity(event)["status"] != "verified":
+        raise CanonicalIntegrityError("canonical_payload_digest_mismatch")
 
 
 def _origin_query():
@@ -144,8 +164,13 @@ def verify_evidence(
         record = _reference(event, row)
         expected = record["expected_sha256"]
         stored = _check_bytes(row.raw_bytes if row else None, expected)
+        integrity = canonical_integrity(event)
         record["stored"] = stored
-        record["verified"] = record["link_status"] == "linked" and stored["status"] == "verified"
+        record["canonical_integrity"] = integrity
+        record["verified"] = (
+            record["link_status"] == "linked" and stored["status"] == "verified"
+            and integrity["status"] == "verified"
+        )
         records.append(record)
 
     results = _manifest(batch, records)
@@ -214,6 +239,7 @@ def export_evidence(session: Session, event_id: UUID) -> bytes | None:
 
 
 def verified_source_bytes(session: Session, event: CanonicalEvent, row: SourceImportRow | None) -> bytes:
+    require_canonical_integrity(event)
     reference = _reference(event, row)
     raw = row.raw_bytes if row else None
     check = _check_bytes(raw, reference["expected_sha256"])

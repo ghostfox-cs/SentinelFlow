@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SentinelFlow frozen investigation 1.0.0",
+  "title": "SentinelFlow frozen investigation 1.x",
   "type": "object",
   "required": [
     "snapshot",
@@ -93,7 +93,10 @@
           }
         },
         "snapshot_version": {
-          "const": "1.0.0"
+          "enum": [
+            "1.0.0",
+            "1.1.0"
+          ]
         },
         "snapshot_status": {
           "const": "frozen"
@@ -269,12 +272,42 @@
                 },
                 "additionalProperties": false
               }
+            },
+            "canonical_event_digests": {
+              "type": "object",
+              "propertyNames": {
+                "format": "uuid"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
             }
           },
           "additionalProperties": false
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "snapshot_version": {
+                "const": "1.1.0"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "input_manifest": {
+                "required": [
+                  "canonical_event_digests"
+                ]
+              }
+            }
+          }
+        }
+      ]
     },
     "timeline": {
       "type": "array",

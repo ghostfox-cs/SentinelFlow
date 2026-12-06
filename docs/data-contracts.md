@@ -225,6 +225,24 @@ manifest binding all selected catalog entries. Timeline positions sort by UTC
 whole seconds, fractional digits, then event ID. Unknown times sort last.
 `export-snapshot SNAPSHOT_ID` verifies and exports the graph and timeline.
 `build-graph ... --supersedes PREVIOUS_SNAPSHOT_ID` records the preceding version.
+Canonical events carry a separate SHA-256 over their row identity, source batch
+and line, and entire normalized JSON payload. The input is the sorted-key,
+ASCII JSON encoding used by `json_line`, including its trailing LF, prefixed
+with `sentinelflow:canonical-event:1.0.0` and LF. The hash stored in
+`source_payload_sha256` continues to identify source content for deduplication.
+
+Migration 0012 marks old event digests `at_migration`. These attest to the
+stored content from migration onward. New event digests are marked `at_ingest`.
+`verify-evidence` reports canonical and byte verification separately.
+Canonical export rejects a digest mismatch, and new investigations record the
+mismatch as a gap and omit the event from the graph and timeline. PostgreSQL
+blocks updates, deletes, and truncation of canonical events. Privileged
+administrators still control the database and its integrity controls.
+
+Frozen snapshot version 1.1.0 includes a map of selected event IDs to verified
+canonical digests in its hashed input manifest. Version 1.0.0 snapshots keep
+their original IDs, digests and frozen views.
+
 Snapshots from migration 0006 preserve their IDs and return `legacy_partial`.
 Their stored graph remains readable and the compatible timeline uses live rows.
 

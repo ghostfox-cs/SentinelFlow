@@ -118,7 +118,9 @@ def create_app(url: str | None = None) -> FastAPI:
                 connection.execute(select(LabEvent.id).limit(0))
                 connection.execute(select(SourceImportBatch.id).limit(0))
                 connection.execute(select(SourceImportRow.canonical_event_id).limit(0))
-                connection.execute(select(CanonicalEvent.id).limit(0))
+                connection.execute(select(
+                    CanonicalEvent.canonical_payload_sha256, CanonicalEvent.canonical_digest_origin,
+                ).limit(0))
                 connection.execute(select(EvidenceVerification.id).limit(0))
                 connection.execute(select(GraphSnapshot.sealed).limit(0))
                 connection.execute(select(SnapshotTimeline.snapshot_id).limit(0))

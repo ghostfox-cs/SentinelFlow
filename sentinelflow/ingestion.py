@@ -14,10 +14,10 @@ from sqlalchemy import Text, cast, insert, select, text
 from sqlalchemy.orm import Session
 
 from sentinelflow.connectors import RejectedRow, SourceIdentity, validate_psl, validate_wazuh
-from sentinelflow.evidence import stage_source_evidence
+from sentinelflow.evidence import require_canonical_integrity, stage_source_evidence
 from sentinelflow.models import CanonicalEvent, SourceImportBatch, SourceImportRow
 from sentinelflow.normalization import normalize_event, source_event_uuid
-from sentinelflow.serialization import json_line, source_line_bytes, timestamp
+from sentinelflow.serialization import canonical_payload_digest, json_line, source_line_bytes, timestamp
 from sentinelflow.source_registry import fingerprint_source, lock_import_registry, observed_source, resolve_source
 
 CONNECTORS = {"psl": validate_psl, "wazuh": validate_wazuh}
@@ -106,6 +106,8 @@ def _record_observation(
         session.execute(insert(CanonicalEvent).values(
             id=event_id, origin_batch_id=batch.id, origin_line_number=number,
             source_payload_sha256=digest, payload=event,
+            canonical_payload_sha256=canonical_payload_digest(event_id, batch.id, number, event),
+            canonical_digest_origin="at_ingest",
         ))
     elif existing.source_payload_sha256 == digest:
         row["status"] = "duplicate"
@@ -218,8 +220,13 @@ def import_report(session: Session, batch_id: UUID) -> dict | None:
 def export_canonical(session: Session, batch_id: UUID) -> list[dict] | None:
     if session.get(SourceImportBatch, batch_id) is None:
         return None
-    return list(session.scalars(
-        select(CanonicalEvent.payload)
+    events = session.scalars(
+        select(CanonicalEvent)
         .where(CanonicalEvent.origin_batch_id == batch_id)
         .order_by(CanonicalEvent.origin_line_number)
-    ))
+    )
+    payloads = []
+    for event in events:
+        require_canonical_integrity(event)
+        payloads.append(event.payload)
+    return payloads

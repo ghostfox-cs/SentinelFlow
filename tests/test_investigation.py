@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from sentinelflow.database import make_engine, make_session_factory
 from sentinelflow.entities import read_scenario
@@ -151,6 +152,7 @@ def test_evidence_bytes_fail_closed_on_changed_event_or_scenario(investigator):
         graph = _reference_graph(session)
         event_item = next(item for item in graph["evidence"] if item["kind"] == "event")
         scenario_item = next(item for item in graph["evidence"] if item["kind"] == "scenario")
+        session.execute(text("SET LOCAL session_replication_role = replica"))
         event = session.get(CanonicalEvent, UUID(event_item["event_id"]))
         source_row = session.get(SourceImportRow, (event.origin_batch_id, event.origin_line_number))
         source_row.raw_bytes = b"modified after the graph was saved"

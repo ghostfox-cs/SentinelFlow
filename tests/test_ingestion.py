@@ -397,6 +397,7 @@ def test_evidence_preserves_bom_and_mixed_line_positions_and_detects_database_ch
                 evidence.export_evidence(session, first_event)
 
         with sessions.begin() as session:
+            session.execute(text("SET LOCAL session_replication_role = replica"))
             row = session.get(SourceImportRow, (batch_id, 1))
             row.raw_bytes = b"\xef\xbb\xbf" + first
             event = session.get(CanonicalEvent, first_event)
@@ -436,8 +437,10 @@ def test_evidence_upgrade_links_task05_events_and_empty_batches_do_not_pass(post
                 event_id = source_event_uuid("psl", identity, payload)
                 event = normalize_event("psl", payload, identity, event_id, batch_id, line, raw, at)
                 event["evidence_refs"] = []
-                session.add(CanonicalEvent(id=event_id, origin_batch_id=batch_id, origin_line_number=line,
-                                           source_payload_sha256=sha256(json_line(payload)).hexdigest(), payload=event))
+                session.execute(CanonicalEvent.__table__.insert().values(
+                    id=event_id, origin_batch_id=batch_id, origin_line_number=line,
+                    source_payload_sha256=sha256(json_line(payload)).hexdigest(), payload=event,
+                ))
                 session.flush()
                 session.execute(SourceImportRow.__table__.insert().values(batch_id=batch_id, line_number=line, status="accepted",
                                             source_event_id=identity.event_id, source_instance_id=identity.instance_id,
@@ -449,6 +452,7 @@ def test_evidence_upgrade_links_task05_events_and_empty_batches_do_not_pass(post
             restored = evidence.verify_evidence(session, batch_id)
             assert restored["status"] == "passed"
             assert restored["source_coverage"] == 1.0 and restored["verified"] == 3
+            assert {row["canonical_integrity"]["digest_origin"] for row in restored["records"]} == {"at_migration"}
             repeat = ingestion.stage_import(session, "psl", source, "repeat.jsonl")
         assert repeat["accepted"] == 0 and repeat["duplicate"] == 3
         empty = _cli(postgres_url, "verify-evidence", repeat["batch_id"])

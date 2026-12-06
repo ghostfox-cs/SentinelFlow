@@ -92,12 +92,16 @@ class CanonicalEvent(Base):
             name="fk_canonical_event_origin", deferrable=True, initially="DEFERRED",
         ),
         UniqueConstraint("origin_batch_id", "origin_line_number", name="uq_canonical_event_origin"),
+        CheckConstraint("canonical_payload_sha256 ~ '^[0-9a-f]{64}$'", name="ck_canonical_digest_format"),
+        CheckConstraint("canonical_digest_origin IN ('at_ingest', 'at_migration')", name="ck_canonical_digest_origin"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
     origin_batch_id: Mapped[UUID]
     origin_line_number: Mapped[int]
     source_payload_sha256: Mapped[str] = mapped_column(String(64))
+    canonical_payload_sha256: Mapped[str] = mapped_column(String(64))
+    canonical_digest_origin: Mapped[str] = mapped_column(String(16))
     payload: Mapped[dict] = mapped_column(JSONB)
 
 

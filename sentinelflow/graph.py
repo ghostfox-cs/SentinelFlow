@@ -121,7 +121,10 @@ def _build(report: dict, scenario: Scenario | None) -> dict:
     edges = {}
     gaps = [
         item for item in report["review"]
-        if item["reason"] in {"unverified_source_evidence", "scenario_link_unmatched", "scenario_link_ambiguous"}
+        if item["reason"] in {
+            "canonical_payload_digest_mismatch", "unverified_source_evidence",
+            "scenario_link_unmatched", "scenario_link_ambiguous",
+        }
     ]
     destinations = {
         item["event_id"]: item for item in report["network_endpoints"] if item["role"] == "destination"
