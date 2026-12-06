@@ -96,6 +96,32 @@ jobs:
           docker compose exec -T app python -m sentinelflow.benchmark --layered --junit /tmp/benchmark.xml > acceptance-output/benchmark.json
           docker compose cp app:/tmp/benchmark.xml acceptance-output/benchmark.xml
 
+      - name: Rehearse controlled investigation with a non-owner database role
+        run: |
+          docker compose exec -T db psql -U sentinelflow -v ON_ERROR_STOP=1 -c "CREATE ROLE release_api LOGIN PASSWORD 'synthetic-ci-release-api'"
+          docker compose exec -T db psql -U sentinelflow -v api_role=release_api < scripts/configure_investigation_role.sql
+          docker compose exec -T db psql -U sentinelflow -v ON_ERROR_STOP=1 -c 'GRANT INSERT, UPDATE ON lab_campaigns, lab_events TO release_api'
+          docker compose exec -T db psql -U sentinelflow -Atc "SELECT has_table_privilege('release_api', 'evidence_catalog', 'UPDATE')" | grep -x f
+          python -m sentinelflow.credentials release-check --raw --all-cases \
+            --verifiers "$RUNNER_TEMP/release-api.json" --token-file "$RUNNER_TEMP/release-api.token"
+          chmod 0644 "$RUNNER_TEMP/release-api.json"
+          export SENTINELFLOW_API_ACCOUNTS_PATH="$RUNNER_TEMP/release-api.json"
+          export SENTINELFLOW_APP_DATABASE_URL=postgresql+psycopg://release_api:synthetic-ci-release-api@db:5432/sentinelflow
+          docker compose -f compose.yaml -f compose.controlled.yaml up -d --wait --wait-timeout 120 app
+          curl -fsS http://127.0.0.1:8000/ready > acceptance-output/controlled-readiness.json
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/v1/cases)" = 401
+          docker compose -f compose.yaml -f compose.controlled.yaml port app 8000 | tee acceptance-output/controlled-binding.txt
+          test "$(cat acceptance-output/controlled-binding.txt)" = "127.0.0.1:8000"
+          export SENTINELFLOW_ACCEPTANCE_TOKEN="$(cat "$RUNNER_TEMP/release-api.token")"
+          docker compose -f compose.yaml -f compose.controlled.yaml exec -T -e SENTINELFLOW_ACCEPTANCE_TOKEN \
+            -e SENTINELFLOW_DATABASE_URL=postgresql+psycopg://sentinelflow:sentinelflow-local@db:5432/sentinelflow \
+            app python -m sentinelflow.acceptance --revision "$SENTINELFLOW_REVISION" > acceptance-output/controlled-acceptance.json
+          unset SENTINELFLOW_ACCEPTANCE_TOKEN
+          docker compose exec -T db psql -U sentinelflow -Atc \
+            'SELECT actor, action, status_code, count(*) FROM investigation_audit GROUP BY actor, action, status_code ORDER BY 1, 2, 3' \
+            > acceptance-output/controlled-audit-counts.txt
+          rm -f "$RUNNER_TEMP/release-api.token" "$RUNNER_TEMP/release-api.json"
+
       - name: Archive the candidate image and platform
         run: |
           app_id="$(docker inspect --format '{{.Image}}' "$(docker compose ps -q app)")"
@@ -114,6 +140,7 @@ jobs:
           docker compose logs --no-color > acceptance-output/compose.log
           cd acceptance-output
           find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
 
       - name: Upload release evidence
         if: always()

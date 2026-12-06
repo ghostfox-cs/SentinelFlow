@@ -271,3 +271,16 @@ class SourceRegistryAudit(Base):
     action: Mapped[str] = mapped_column(String(32))
     reason: Mapped[str] = mapped_column(Text)
     result: Mapped[dict] = mapped_column(JSONB)
+
+
+class InvestigationAudit(Base):
+    __tablename__ = "investigation_audit"
+
+    request_id: Mapped[UUID] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    actor: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(32))
+    snapshot_id: Mapped[UUID | None]
+    evidence_ref: Mapped[str | None] = mapped_column(String(256))
+    status_code: Mapped[int]
+    result: Mapped[str] = mapped_column(String(64))
