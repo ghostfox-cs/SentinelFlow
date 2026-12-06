@@ -11,7 +11,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from sentinelflow.contracts import validate_event
 from sentinelflow.serialization import json_line
 
-RULESET_VERSION = "1.2.0"
+RULESET_VERSION = "1.3.0"
 SCHEMA_VERSION = "1.0.0"
 
 BLOCKING_GAP_REASONS = frozenset({
@@ -254,6 +254,7 @@ def evaluate_hypotheses_and_sufficiency(
     verifier: CitationVerifier,
     observations: dict,
     verified_payloads: dict,
+    verified_conflict_pairs: tuple[tuple[str, str], ...],
     extra_claims: list[dict] | None = None,
     use_graph: bool = True,
     use_competing_hypotheses: bool = True,
@@ -273,9 +274,21 @@ def evaluate_hypotheses_and_sufficiency(
     } | {
         item["source_type"] for item in timeline if item.get("source_type")
     })
+    is_endpoint_only_real = (
+        ("otrf_sysmon" in connectors_present or "sysmon" in connectors_present)
+        and "psl" not in connectors_present
+        and "phishing_simulation_lab" not in connectors_present
+    )
+    relevant_gaps = [
+        gap for gap in gaps
+        if not (is_endpoint_only_real and (
+            gap["reason"] == "scenario_not_supplied"
+            or (gap["reason"] == "source_evidence_unavailable" and gap.get("connector") in {"psl", "wazuh"})
+        ))
+    ]
     expected_connectors = {"psl", "wazuh"} if ("psl" in connectors_present or "phishing_simulation_lab" in connectors_present) else set(connectors_present)
     connectors_missing = sorted(
-        {gap["connector"] for gap in gaps if gap.get("reason") == "source_evidence_unavailable" and gap.get("connector")}
+        {gap["connector"] for gap in relevant_gaps if gap.get("reason") == "source_evidence_unavailable" and gap.get("connector")}
         | (expected_connectors - set(connectors_present) - ({"psl"} if "phishing_simulation_lab" in connectors_present else set()))
     )
 
@@ -343,7 +356,9 @@ def evaluate_hypotheses_and_sufficiency(
     has_network = bool(edge_by_type.get("network_connection_observed")) if use_graph else bool(verified_timeline_refs.get("network.connection"))
 
     scanner_refs = observations.get("scanner_evidence_refs", [])
-    conflict_refs = observations.get("conflict_evidence_refs", [])
+    has_conflicts = any(
+        item["disposition"] == "conflict" for item in snapshot["input_manifest"]["evidence_index"]
+    )
     suspicious_proc_refs = observations.get("suspicious_process_refs", [])
     benign_only_endpoint = bool(observations.get("benign_only_endpoint", False))
 
@@ -396,9 +411,9 @@ def evaluate_hypotheses_and_sufficiency(
     if suspicious_proc_refs:
         add_claim(
             "endpoint_compromise",
-            "supporting",
+            "contextual",
             "derived",
-            "Suspicious command/script interpreter execution observed in endpoint telemetry.",
+            "An interpreter heuristic matched the cited process metadata.",
             suspicious_proc_refs,
             {"method": "process_command_heuristic", "version": RULESET_VERSION},
         )
@@ -423,19 +438,19 @@ def evaluate_hypotheses_and_sufficiency(
     if benign_only_endpoint and verified_timeline_refs.get("process.created"):
         add_claim(
             "benign_routine",
-            "supporting",
+            "contextual",
             "derived",
-            "Observed endpoint process telemetry reflects routine background activity without malicious indicators.",
+            "The cited process metadata returned no match for the interpreter heuristic.",
             verified_timeline_refs["process.created"][:4],
-            {"method": "routine_background_classifier", "version": RULESET_VERSION},
+            {"method": "process_command_heuristic", "version": RULESET_VERSION},
         )
         add_claim(
             "endpoint_compromise",
-            "refuting",
+            "contextual",
             "derived",
-            "No suspicious execution or phishing-linked host compromise observed in verified endpoint telemetry.",
+            "The interpreter heuristic returned no match on the cited process events. The check covers those events only.",
             verified_timeline_refs["process.created"][:4],
-            {"method": "routine_background_classifier", "version": RULESET_VERSION},
+            {"method": "process_command_heuristic", "version": RULESET_VERSION},
         )
 
     review_reasons = {item.get("reason") for item in review if isinstance(item, dict)}
@@ -464,20 +479,20 @@ def evaluate_hypotheses_and_sufficiency(
                 {"method": "review_collision_check", "version": RULESET_VERSION},
             )
 
-    if conflict_refs:
-        valid_conflict_refs = [ref for ref in conflict_refs if ref in verifier.verified_refs]
-        if valid_conflict_refs:
+    for original, conflict in verified_conflict_pairs:
+        if {original, conflict} <= verifier.verified_refs:
             add_claim(
                 "insufficient_visibility",
                 "supporting",
-                "direct_observation",
-                "Conflicting source observations exist for the same native event identifier.",
-                valid_conflict_refs,
+                "derived",
+                "The two cited source records differ for the same source event identity.",
+                [original, conflict],
+                {"method": "verified_source_conflict_pair", "version": RULESET_VERSION},
             )
 
     # Gap notes
     blocking_gap_reasons = sorted({
-        gap["reason"] for gap in gaps
+        gap["reason"] for gap in relevant_gaps
         if isinstance(gap, dict) and gap.get("reason") in BLOCKING_GAP_REASONS
     })
     for reason in blocking_gap_reasons:
@@ -501,19 +516,11 @@ def evaluate_hypotheses_and_sufficiency(
             proposed.get("derivation"),
         )
 
-    # Sufficiency checklist evaluation
-    is_endpoint_only_real = (
-        ("otrf_sysmon" in connectors_present or "sysmon" in connectors_present)
-        and "psl" not in connectors_present
-        and "phishing_simulation_lab" not in connectors_present
-    )
+    # Endpoint-only gaps can describe missing individual process observations without blocking case closure.
     effective_blocking_gaps = [
-        gap["reason"] for gap in gaps
+        gap["reason"] for gap in relevant_gaps
         if gap["reason"] in BLOCKING_GAP_REASONS
-        and not (is_endpoint_only_real and (
-            gap["reason"] in {"scenario_not_supplied", "process_creation_unobserved", "network_connection_unobserved"}
-            or (gap["reason"] == "source_evidence_unavailable" and gap.get("connector") in {"psl", "wazuh"})
-        ))
+        and not (is_endpoint_only_real and gap["reason"] in {"process_creation_unobserved", "network_connection_unobserved"})
     ]
     if any(status != "verified" for status in observations["evidence_integrity"].values()):
         effective_blocking_gaps.append("live_source_integrity_unverified")
@@ -556,7 +563,6 @@ def evaluate_hypotheses_and_sufficiency(
     source_coverage_complete = not effective_blocking_gaps
     supporting_claims = [c for c in claims_by_hyp["endpoint_compromise"] if c["claim_type"] == "supporting"]
     refuting_claims = [c for c in claims_by_hyp["endpoint_compromise"] if c["claim_type"] == "refuting"]
-    has_conflicts = bool(conflict_refs)
     has_ambiguity_refutation = bool(scanner_refs) or bool(review_reasons & {"shared_ip", "same_account_name"})
     no_unresolved_conflicts = not has_conflicts and not has_ambiguity_refutation
 
