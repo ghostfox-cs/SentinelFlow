@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 from html import escape
 from pathlib import Path
@@ -18,9 +19,10 @@ from sentinelflow import __version__, lab
 from sentinelflow.contracts import ROOT
 from sentinelflow.database import database_url, make_engine, make_session_factory
 from sentinelflow.investigation import router as investigation_router
+from sentinelflow.investigation_security import InvestigationSecurity, configured_accounts
 from sentinelflow.models import (
     Campaign, CanonicalEvent, EvidenceAudit, EvidenceRecord, EvidenceVerification, GraphSnapshot, LabEvent,
-    RegisteredSourceInstance, SnapshotTimeline, SourceImportBatch, SourceImportRow,
+    InvestigationAudit, RegisteredSourceInstance, SnapshotTimeline, SourceImportBatch, SourceImportRow,
 )
 from sentinelflow.serialization import json_line
 from sentinelflow.web import Database
@@ -76,6 +78,7 @@ def jsonl_attachment(name: str, events: list[dict]) -> Response:
 
 def create_app(url: str | None = None) -> FastAPI:
     expected_heads = set(ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini"))).get_heads())
+    accounts = configured_accounts()
     engine = make_engine(url or database_url())
 
     @asynccontextmanager
@@ -90,7 +93,14 @@ def create_app(url: str | None = None) -> FastAPI:
         docs_url=None, redoc_url=None,
     )
     app.state.sessions = make_session_factory(engine)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+    security = InvestigationSecurity(accounts, app.state.sessions)
+    app.state.investigation_security = security
+    app.middleware("http")(security.middleware)
+    allowed_hosts = ["localhost", "127.0.0.1"]
+    if accounts is not None:
+        allowed_hosts.extend(host.strip() for host in os.environ.get("SENTINELFLOW_TRUSTED_HOSTS", "").split(",")
+                             if host.strip() and "*" not in host)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
     app.include_router(investigation_router)
 
     @app.get("/health")
@@ -114,6 +124,7 @@ def create_app(url: str | None = None) -> FastAPI:
                 connection.execute(select(SnapshotTimeline.snapshot_id).limit(0))
                 connection.execute(select(EvidenceRecord.evidence_ref).limit(0))
                 connection.execute(select(EvidenceAudit.id).limit(0))
+                connection.execute(select(InvestigationAudit.request_id).limit(0))
                 connection.execute(select(RegisteredSourceInstance.id).limit(0))
         except SQLAlchemyError:
             return JSONResponse({"status": "unavailable"}, status_code=503)

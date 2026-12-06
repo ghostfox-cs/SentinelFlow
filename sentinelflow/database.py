@@ -13,7 +13,7 @@ def database_url() -> str:
 
 
 def make_engine(url: str):
-    return create_engine(url, pool_pre_ping=True, connect_args={"connect_timeout": 3})
+    return create_engine(url, pool_pre_ping=True, hide_parameters=True, connect_args={"connect_timeout": 3})
 
 
 def make_session_factory(engine):

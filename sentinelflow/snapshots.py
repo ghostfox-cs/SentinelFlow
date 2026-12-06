@@ -56,10 +56,10 @@ def build_snapshot_inputs(session: Session, graph, batch_ids, previous, resolved
             "availability_at_build": record["availability"] if record else "legacy_unavailable",
             "integrity_at_build": record["integrity"] if record else "unavailable",
             "manifest_sha256": record["manifest_sha256"] if record else None,
-            "byte_sha256": record["byte_sha256"] if record else None,
-            "event_id": record["event_id"] if record else None,
-            "disposition": record["disposition"] if record else None,
-            "origin": record["origin"] if record else None,
+            "byte_sha256": record.get("byte_sha256") if record else None,
+            "event_id": record.get("event_id") if record else None,
+            "disposition": record.get("disposition") if record else None,
+            "origin": record.get("origin") if record and isinstance(record.get("origin"), dict) else None,
         })
     by_event = {event["event_id"]: sorted({item["entity_id"] for item in event["entities"]})
                 for event in resolved["events"]}

@@ -29,3 +29,12 @@ GitHub Actions 的 Phase 1 Acceptance 在合成数据上执行空卷部署、旧
 已经执行原文清理的环境应遵守备份有效期与保全策略。
 
 Windows CMD 部署命令已提供。Windows Docker Desktop 实测状态为待登记。
+
+## 受控 API 联验
+
+Task 18 候选同一次 Ubuntu workflow 还记录 `controlled-readiness.json`、
+`controlled-binding.txt`、`controlled-acceptance.json` 和
+`controlled-audit-counts.txt`。受控 Compose 使用独立 PostgreSQL 角色，
+该账户无权修改原文目录。联验检查匿名 401、授权原文及其摘要，并与本地
+演练和双层基准使用同一代码 SHA。权限矩阵、限流复位和审计写失败场景
+随 `tests.xml` 归档。批准后从实际通过的 SHA 选择最终发布候选。

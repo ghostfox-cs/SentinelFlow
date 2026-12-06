@@ -235,3 +235,35 @@ docker compose up --build --wait
 可使用 `.env.example` 配置数据库连接。已有卷的密码应与现有数据库角色一致。
 升级失败时，将备份恢复到独立 PostgreSQL 实例，抽核原证据后切换回已验证的旧镜像。
 升级演练与日志的具体口径见 [v0.1.1 发布验收](docs/release-v0.1.1.md)。
+
+### 受控调查 API
+
+默认 Compose 适合回环接口上的本地演练。使用受控配置时，为每个调查账户
+生成独立的 bearer 凭证。以下示例仅授予一个逻辑案件的读取权。确需原文访问的账户
+在创建凭证时另加 `--raw`。只含快照 ID 的案件可用 `--snapshot-id` 授权。
+
+```bash
+python -m sentinelflow.credentials reviewer --case-id YOUR_CASE_ID \
+  --verifiers investigation-accounts.json --token-file reviewer.token
+```
+
+保管 `reviewer.token`，通过独立渠道交给该账户持有人。
+`investigation-accounts.json` 仅向应用容器提供加盐验证摘要。多个账户
+合并到该文件的 `accounts` 对象。轮换时为同一账户添加新 verifier，
+完成客户端切换后移除旧 verifier，并重启应用加载文件。
+
+在 PostgreSQL 创建独立 API 登录角色。应用角色由
+`scripts/configure_investigation_role.sql` 授予读取和追加审计所需权限，
+迁移和导入另用操作角色。在 Linux 或 Windows CMD 的 `.env` 文件中设置
+`SENTINELFLOW_API_ACCOUNTS_PATH` 和 `SENTINELFLOW_APP_DATABASE_URL`，
+并配置账户文件对容器运行用户可读。启动命令在两种终端相同。
+
+```text
+docker compose -f compose.yaml -f compose.controlled.yaml up --build --wait
+```
+
+调用时发送 `Authorization: Bearer <account.token>`，并记录响应中的
+`X-Request-ID` 以便查询审计。服务默认监听回环。经局域网或代理暴露调查
+路径时，先启用受控配置与 TLS，显式设置受信任 Host，仅代理需要对外提供的
+调查路径。应用按直连对端计入匿名预算，忽略转发头。旧本地演练继续使用
+基础 Compose 配置。

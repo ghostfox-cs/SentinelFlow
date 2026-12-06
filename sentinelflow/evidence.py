@@ -160,10 +160,11 @@ def verify_evidence(
 
     results = _manifest(batch, records)
     run_id = uuid4()
-    results["catalog"] = [
-        inspect_evidence(session, entry.evidence_ref, actor="cli", request_id=str(run_id))[0]
-        for entry in _catalog_rows(session, batch_id)
+    checked_catalog = [
+        (entry.line_number, inspect_evidence(session, entry.evidence_ref, actor="cli", request_id=str(run_id))[0])
+        for entry in sorted(_catalog_rows(session, batch_id), key=lambda item: item.evidence_ref)
     ]
+    results["catalog"] = [detail for _, detail in sorted(checked_catalog)]
     by_ref = {item["evidence_ref"]: item for item in results["catalog"]}
     for record in records:
         item = by_ref.get(record["evidence_id"])
@@ -250,15 +251,22 @@ def _audit(session, record, action, actor, reason, result, request_id):
     ))
 
 
+def _lock_evidence(session, ref, *, shared):
+    function = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    session.execute(text(f"SELECT {function}(hashtextextended(:ref, 13))"), {"ref": ref})
+
+
 def inspect_evidence(session, ref, *, expected_manifest=None, expected_bytes=None,
                      actor=None, request_id=None):
-    record = session.get(EvidenceRecord, ref, with_for_update={"read": True}, populate_existing=True)
+    _lock_evidence(session, ref, shared=True)
+    record = session.get(EvidenceRecord, ref, populate_existing=True)
     if record is None:
         return None, None
-    manifest = record.manifest
+    manifest = record.manifest if isinstance(record.manifest, dict) else {}
     raw = None
     actual = None
-    origin = manifest.get("origin") or {}
+    origin = manifest.get("origin")
+    origin = origin if isinstance(origin, dict) else {}
     manifest_valid = (
         manifest_digest(manifest) == record.manifest_sha256
         and (expected_manifest is None or expected_manifest == record.manifest_sha256)
@@ -294,7 +302,8 @@ def inspect_evidence(session, ref, *, expected_manifest=None, expected_bytes=Non
         actual = sha256(raw).hexdigest() if raw is not None else None
     result = {"integrity": integrity, "reason": reason, "actual_sha256": actual}
     details = {
-        **manifest, "manifest_sha256": record.manifest_sha256, "availability": record.availability,
+        **manifest, "evidence_ref": record.evidence_ref, "manifest_sha256": record.manifest_sha256,
+        "availability": record.availability,
         "retention_until": timestamp(record.retention_until) if record.retention_until else None,
         "hold": record.hold, **result,
     }
@@ -340,7 +349,7 @@ def change_evidence(session, ref, action, *, actor, reason, retention_until=None
         raise EvidenceIntegrityError("An actor and reason are required")
     # Serialize purges with ingestion, including the duplicate lookup.
     session.execute(text("LOCK TABLE canonical_events IN SHARE ROW EXCLUSIVE MODE"))
-    record = session.get(EvidenceRecord, ref, with_for_update=True)
+    record = session.get(EvidenceRecord, ref)
     if record is None:
         return None
     records = [record]
@@ -351,13 +360,15 @@ def change_evidence(session, ref, action, *, actor, reason, retention_until=None
             records = list(session.scalars(select(EvidenceRecord).where(
                 EvidenceRecord.event_id == record.event_id,
                 EvidenceRecord.manifest["content_sha256"].astext == content,
-            ).order_by(EvidenceRecord.evidence_ref).with_for_update()))
+            ).order_by(EvidenceRecord.evidence_ref)))
         blocked = any(item.hold or (item.retention_until and item.retention_until > now) for item in records)
     elif action in {"restrict", "restore"}:
         blocked = record.availability != {"restrict": "retained", "restore": "restricted"}[action]
     else:
         blocked = False
 
+    for item in records:
+        _lock_evidence(session, item.evidence_ref, shared=False)
     request_id = str(uuid4())
     if blocked:
         outcome = {"status": "denied", "availability": record.availability}
