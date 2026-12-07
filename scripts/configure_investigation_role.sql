@@ -8,3 +8,5 @@ GRANT SELECT ON alembic_version, lab_campaigns, lab_events,
     investigation_audit, investigation_runs, hypotheses, claims, claim_evidence_links,
     investigation_actions TO :"api_role";
 GRANT INSERT ON evidence_audit, investigation_audit TO :"api_role";
+
+GRANT SELECT, INSERT ON case_review_submissions, case_review_decisions TO :"api_role";

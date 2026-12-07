@@ -328,11 +328,11 @@ def evidence_raw(snapshot_id: UUID, evidence_ref: EvidenceRef, session: Database
     )
 
 
-def _latest_run(session: Session, snapshot_id: UUID) -> dict:
+def _latest_run(session: Session, snapshot_id: UUID, run_id: UUID | None = None) -> dict:
     _case(session, snapshot_id)
     try:
         require_frozen_snapshot(graph_snapshot(session, snapshot_id))
-        run = latest_investigation(session, snapshot_id)
+        run = latest_investigation(session, snapshot_id, run_id=run_id)
     except SnapshotIntegrityError as error:
         _audit_reason(session, str(error))
         raise HTTPException(status_code=409, detail=str(error), headers=RESPONSE_HEADERS) from error

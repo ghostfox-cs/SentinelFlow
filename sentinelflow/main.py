@@ -24,8 +24,9 @@ from sentinelflow.investigation import router as investigation_router
 from sentinelflow.investigation_security import InvestigationSecurity, configured_accounts
 from sentinelflow.models import (
     Campaign, CanonicalEvent, CaseSubmission, EvidenceAudit, EvidenceRecord, EvidenceVerification, GraphSnapshot, LabEvent,
-    InvestigationAudit, RegisteredSourceInstance, SnapshotTimeline, SourceImportBatch, SourceImportRow,
+    InvestigationAudit, RegisteredSourceInstance, ReviewDecision, ReviewSubmission, SnapshotTimeline, SourceImportBatch, SourceImportRow,
 )
+from sentinelflow.reviews import router as reviews_router
 from sentinelflow.serialization import json_line
 from sentinelflow.web import Database, require_local_post
 
@@ -97,6 +98,7 @@ def create_app(url: str | None = None) -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
     app.include_router(investigation_router)
     app.include_router(intake_router)
+    app.include_router(reviews_router)
 
     app.mount("/analyst/assets", StaticFiles(directory=Path(__file__).parent / "analyst_assets"), name="analyst-assets")
 
@@ -138,6 +140,8 @@ def create_app(url: str | None = None) -> FastAPI:
                 connection.execute(select(EvidenceAudit.id).limit(0))
                 connection.execute(select(InvestigationAudit.request_id).limit(0))
                 connection.execute(select(RegisteredSourceInstance.id).limit(0))
+                connection.execute(select(ReviewSubmission.id).limit(0))
+                connection.execute(select(ReviewDecision.submission_id).limit(0))
                 if accounts is None:
                     connection.execute(select(CaseSubmission.id).limit(0))
         except SQLAlchemyError:

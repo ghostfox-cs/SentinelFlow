@@ -48,6 +48,7 @@
         <button id="open-intake" type="button" class="primary-btn" hidden>＋ 新建案件</button>
         <a href="/lab" class="lab-link" id="lab-link" hidden>演练实验室 <span aria-hidden="true">↗</span></a>
         <button id="btn-theme" type="button" class="ghost-btn" title="切换深浅色主题">浅色</button>
+        <button id="switch-account" type="button" class="ghost-btn" hidden>切换账户</button>
         <button id="reload" type="button" class="ghost-btn">刷新案件</button>
         <button id="btn-replay-intro" type="button" class="ghost-btn" title="重播狐狸入场动画">↺ 入场动画</button>
         <span class="mode-pill" id="workspace-mode" hidden></span>
@@ -106,9 +107,10 @@
           <!-- Tabs Navigation -->
           <div class="tabs-bar" role="tablist" aria-label="调查视图">
             <div class="tabs-group">
-              <button type="button" role="tab" class="tab-btn is-active" data-tab="swimlane" aria-selected="true">事件泳道</button>
+              <button type="button" role="tab" class="tab-btn is-active" data-tab="swimlane" aria-selected="true">事件图谱</button>
               <button type="button" role="tab" class="tab-btn" data-tab="timeline" aria-selected="false">时间线与证据</button>
               <button type="button" role="tab" class="tab-btn" data-tab="hypotheses" aria-selected="false">假设与报告</button>
+              <button type="button" role="tab" class="tab-btn" data-tab="review" aria-selected="false">核实与复核</button>
               <button type="button" role="tab" class="tab-btn" data-tab="policy" aria-selected="false">审计与调查包</button>
             </div>
             <span id="tab-meta" class="mono muted tab-meta"></span>
@@ -119,8 +121,8 @@
             <div class="card swimlane-card">
               <div class="swimlane-head">
                 <div>
-                  <div class="card-title">2D 四层攻击时序泳道（L1 邮件 → L2 身份 → L3 终端 → L4 网络与传感器）</div>
-                  <div class="muted small-text">节点严格按 UTC 与拓扑时序从左向右排列 · 点击节点核验字节级证据</div>
+                  <div class="card-title">事件图谱</div>
+                  <div class="muted small-text">拖动画布平移，滚动缩放。选择节点或连线查看其证据。</div>
                 </div>
                 <div class="legend-row">
                   <span class="legend-item"><i class="dot dot-fox"></i>高危 / 告警</span>
@@ -128,7 +130,16 @@
                   <span class="legend-item"><i class="dot dot-amber"></i>待核实 / 缺口</span>
                 </div>
               </div>
+              <div id="graph-tools" class="graph-tools" hidden>
+                <label for="graph-locate">定位节点</label>
+                <select id="graph-locate"><option value="">选择节点</option></select>
+                <button id="graph-zoom-out" class="ghost-btn small-btn" type="button" aria-label="缩小图谱">−</button>
+                <button id="graph-zoom-in" class="ghost-btn small-btn" type="button" aria-label="放大图谱">＋</button>
+                <button id="graph-fit" class="ghost-btn small-btn" type="button">适应画布</button>
+              </div>
               <div id="swimlane-svg-wrap" class="swimlane-svg-wrap"></div>
+              <div id="graph-overview" class="graph-overview" hidden></div>
+              <div id="graph-selection" class="graph-selection" hidden></div>
               <div id="swimlane-scrubber" class="scrubber-bar" hidden>
                 <button id="btn-play-seq" type="button" class="primary-btn small-btn">▶ 播放攻击时序</button>
                 <div class="scrubber-range">
@@ -136,6 +147,17 @@
                 </div>
                 <span id="seq-label" class="mono small-text scrubber-label"></span>
               </div>
+            </div>
+          </section>
+
+          <section id="panel-review" class="tab-panel" role="tabpanel" hidden>
+            <div class="card review-card">
+              <div class="card-head">
+                <h2>证据核实与合规复核</h2>
+                <span id="review-account" class="muted small-text"></span>
+              </div>
+              <p id="review-status" class="muted" role="status"></p>
+              <div id="review-items"></div>
             </div>
           </section>
 
@@ -238,6 +260,28 @@
       </aside>
     </div>
   </div>
+
+  <dialog id="review-dialog" class="intake-dialog" aria-labelledby="review-title">
+    <div class="card-head">
+      <h2 id="review-title">记录核实结果</h2>
+      <button id="review-close" type="button" class="ghost-btn small-btn">取消</button>
+    </div>
+    <form id="review-form" class="intake-form">
+      <p id="review-guidance" class="muted small-text"></p>
+      <label for="review-outcome">评价结果</label>
+      <select id="review-outcome" required></select>
+      <div id="review-evidence-picker">
+        <label for="review-evidence">从案件证据添加</label>
+        <select id="review-evidence"></select>
+      </div>
+      <label id="review-ref-label" for="review-refs">证据引用（每行一条，最多八条）</label>
+      <textarea id="review-refs" rows="3" maxlength="2100"></textarea>
+      <label for="review-notes">核实依据或复核意见</label>
+      <textarea id="review-notes" required minlength="12" maxlength="4000" rows="4"></textarea>
+      <p id="review-feedback" class="intake-status" role="status" hidden></p>
+      <button id="review-save" type="submit" class="primary-btn">提交</button>
+    </form>
+  </dialog>
 
   <dialog id="intake-dialog" class="intake-dialog" aria-labelledby="intake-title">
     <div class="card-head">

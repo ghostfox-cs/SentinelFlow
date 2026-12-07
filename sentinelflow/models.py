@@ -317,6 +317,29 @@ class InvestigationRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class ReviewSubmission(Base):
+    __tablename__ = "case_review_submissions"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("investigation_runs.id"), index=True)
+    target: Mapped[str] = mapped_column(String(160))
+    finding: Mapped[str] = mapped_column(String(24))
+    notes: Mapped[str] = mapped_column(Text)
+    evidence_refs: Mapped[list[str]] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ReviewDecision(Base):
+    __tablename__ = "case_review_decisions"
+
+    submission_id: Mapped[UUID] = mapped_column(ForeignKey("case_review_submissions.id"), primary_key=True)
+    outcome: Mapped[str] = mapped_column(String(24))
+    notes: Mapped[str] = mapped_column(Text)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Hypothesis(Base):
     __tablename__ = "hypotheses"
 
