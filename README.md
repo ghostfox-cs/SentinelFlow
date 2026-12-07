@@ -2,11 +2,11 @@
 
 **证据驱动的自主安全调查平台** · Evidence-Driven Autonomous Security Investigation Platform
 
-> **当前阶段说明（Phase 2 调查核心 · v0.2.0 开发中）**：Phase 1 证据底座已完成；[PR #28](https://github.com/ghostfox-cs/SentinelFlow/pull/28) 已合并 Phase 2 调查核心的初步实现。当前进入独立验证阶段：人工标签复核、真实数据覆盖和 H1–H3 消融评估尚待完成。代码合并不等同于研究验收。详见 [Phase 2 技术实施计划书](docs/phase-2-plan.md) 和 [协作与独立评测计划](docs/phase-2-collaboration.md)。
->
-> **工程治理策略（v0.1.x 加固冻结）**：v0.1.1 起冻结纯基础设施侧的新增加固工作；除阻断性安全/正确性缺陷外，后续底座变更须由 Phase 2 调查闭环的实际需求驱动。
+SentinelFlow 帮助 SOC 分析人员将邮件、终端等遥测关联到同一案件，查看冻结证据和竞争假设，并追溯「支持」「当前证据不支持」或「待核实」三态结论的依据。钓鱼调查提供一键端到端演示，OTRF APT29 样本覆盖端点单源调查，BOTS v3 样本覆盖邮件与终端的跨来源核查。
 
-当前版本支持离线安全意识演练、合成终端事件回放，以及 Wazuh 和 PSL JSONL 导入。导入时执行校验、UTC 规范化、去重和冲突记录，并保存可核验的原始证据。
+**Phase 2 工程验收已通过，`v0.2.0` 待发布。** `main` 已包含 BOTS v3、离线规则重放、专用验收工作流和类型化 Guardrails。独立人工签核按项目安排暂缓。 [Phase 2 结项报告](docs/phase-2-closeout-report.md)
+
+v0.1.1 起冻结纯基础设施加固。后续底座改动由调查闭环的实际需求或阻断性缺陷驱动。
 
 ## Phase 2 调查与离线核验
 
@@ -20,7 +20,16 @@ python -m sentinelflow.cli verify-package investigation.json
 python -m sentinelflow.cli verify-package investigation.json --expected-snapshot-sha256 <trusted_sha256>
 ```
 
-调查包 1.2 包含冻结 Snapshot、Timeline 和证据索引。离线验证会复算包摘要与快照摘要、核对调查对象的引用关系，并按结构化结论重新生成 Markdown。执行调查时会按冻结摘要重新核验原始遥测字节，包中保留摘要和引用。可传入从可信渠道获得的快照摘要来确认包引用的是预期快照。旧版 1.0 包只能核对外层摘要。
+调查包 1.2 包含冻结快照、时间线和证据索引。`verify-package` 复算包与快照摘要、核对引用，并按结构化结论重建 Markdown。执行调查时会按冻结摘要重新核验原始遥测字节。旧版 1.0 包仅支持外层摘要检查。
+
+需要重新执行原调查规则时，先在可连接原证据库的环境生成重放包。以下 Bash 命令使用已冻结的 `SNAPSHOT_ID` 和独立保存的 `SNAPSHOT_SHA256`。第二条命令可在离线环境执行。
+
+```bash
+python -m sentinelflow.cli investigate "$SNAPSHOT_ID" --replay-bundle-out case.replay.json
+python -m sentinelflow.cli replay-package case.replay.json --expected-snapshot-sha256 "$SNAPSHOT_SHA256"
+```
+
+规则重放逐项比对结论、充分性检查、阻塞原因、假设、主张和技能决策。重放包可能含规范事件的敏感属性，应按案件证据的权限保管。 [重放说明](docs/phase-2-closeout-c3-rule-replay.md)
 
 ## 一键钓鱼调查 Demo
 
@@ -51,8 +60,8 @@ python -m sentinelflow.cli verify-package investigation.json --report investigat
 | 阶段 | 状态 | 核心能力 |
 |---|---|---|
 | **Phase 1（v0.1.0 / v0.1.1）** | 已完成（底座冻结） | 契约优先数据模型、PSL 离线演练、Wazuh/PSL 导入、字节级证据目录与核验、来源身份注册、不可变快照、受控只读调查 API、20 案流水线基准 |
-| **Phase 2（v0.2.0）** | 调查核心初步实现已合并；独立评测待完成 | 结论层标签人工复核、[BOTS v3 两案复核](docs/phase-2-closeout-c1-review.md)、H1–H3 对照与消融评估；研究结论以独立验收记录为准 |
-| **Phase 3（研究扩展）** | 规划中 | 轨迹采集与专家示范、SFT/LoRA 与 DPO 偏好优化、隔离仿真与消融实验（在具备足够真实/专家轨迹后启动） |
+| **Phase 2（v0.2.0）** | 工程验收通过，待发布 | 多源证据调查、竞争假设、充分性门控、H1–H3 消融、可验证报告和离线规则重放。 [结项报告](docs/phase-2-closeout-report.md) |
+| **Phase 3（研究扩展）** | 数据准备与方案规划 | 已有 [LANL 身份调查样本](fixtures/benchmark/v0.3/lanl-identity/README.md)。后续扩充端点、身份和网络调查，采集专家轨迹，满足准入条件后再开展训练实验。 |
 
 ## Windows 本地部署
 
@@ -218,6 +227,16 @@ docker compose exec -T app python -m sentinelflow.benchmark > benchmark-report.j
 
 评分器在 PostgreSQL 中为每案创建临时 schema，独立迁移、导入和评分，结束后清理临时 schema。分数包含实体和关系的 TP、FP、FN、Precision、Recall、确认边证据覆盖率及去重结果。退出码 `0` 表示通过，`1` 表示评分或断言失败，`2` 表示样本或数据库错误。见 [数据集和评分规则](docs/data-contracts.md#benchmark-dataset-v01)。
 
+## 运行 Benchmark v0.2
+
+启动 Compose 后，在仓库根目录运行结论层基准。报告包含完整配置、H1–H3 消融、逐案判定、引用覆盖和门控结果。
+
+```cmd
+docker compose exec -T app python -m sentinelflow.benchmark_v2 > benchmark-v02.json
+```
+
+冻结草稿标签存在判定差异时，评分器返回 `1`，并仍输出 JSON。Phase 2 工程验收另行检查覆盖率、安全回归和完整重放。 [专用验收工作流](docs/phase-2-closeout-c4-acceptance.md) · [结项结果](docs/phase-2-closeout-report.md)
+
 ## 端到端预验收
 
 在仓库根目录使用专用 Compose 项目运行。此流程会创建一场本地演练，把两次回放的导出用于导入和建图，再通过调查 API 下载证据并运行 12 案 Benchmark。
@@ -258,6 +277,8 @@ set "SENTINELFLOW_TEST_DATABASE_URL=postgresql+psycopg://user:password@127.0.0.1
 - [v0.1.0-rc.1 候选版本与结项复验](docs/release-v0.1.0-rc.1.md)
 - [v0.1.1 发布验收](docs/release-v0.1.1.md)
 - [Phase 2 技术实施计划书（竞争假设、充分性门控与真实数据接入）](docs/phase-2-plan.md)
+- [Phase 2 结项报告](docs/phase-2-closeout-report.md)
+- [Phase 2 协作与独立评测计划](docs/phase-2-collaboration.md)
 
 ### v0.1.1 部署与升级
 
