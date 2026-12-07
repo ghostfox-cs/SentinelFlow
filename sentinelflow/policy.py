@@ -11,35 +11,65 @@ from sentinelflow.hypotheses import SUSPICIOUS_PROC_RE, contains_injection_paylo
 from sentinelflow.evidence import canonical_integrity, inspect_evidence
 from sentinelflow.models import CanonicalEvent
 
-POLICY_VERSION = "1.1.0"
+POLICY_VERSION = "1.2.0"
+LEGACY_REPLAY_POLICY_VERSION = "1.1.0"
+UNRECOGNIZED_SKILL = "unrecognized_skill"
+
+
+@dataclass(frozen=True, slots=True)
+class NoSkillParameters:
+    """Closed parameter schema for skills that operate on the entire frozen snapshot."""
+
+    @classmethod
+    def rejection_reason(cls, value: object) -> str | None:
+        if type(value) is cls:
+            return None
+        if type(value) is not dict:
+            return "invalid_skill_params"
+        return "unexpected_skill_parameters" if value else None
+
+    @classmethod
+    def replay_value(cls, value: object) -> dict | None:
+        # Preserve the validation outcome without retaining parameter names or contents.
+        reason = cls.rejection_reason(value)
+        if reason == "invalid_skill_params":
+            return None
+        return {"unexpected": True} if reason else {}
+
 
 SKILL_CATALOG: dict[str, dict] = {
     "check_source_coverage": {
+        "parameter_schema": NoSkillParameters,
         "version": "1.0.0",
         "cost": 1,
         "description": "Inspect snapshot source coverage gaps and connector presence.",
     },
     "inspect_timeline": {
+        "parameter_schema": NoSkillParameters,
         "version": "1.0.0",
         "cost": 1,
         "description": "Inspect frozen timeline events, PSL access classifications, and process command lines.",
     },
     "expand_entity_neighborhood": {
+        "parameter_schema": NoSkillParameters,
         "version": "1.0.0",
         "cost": 1,
         "description": "Inspect graph edges and review collisions around resolved entities.",
     },
     "check_assignment_gaps": {
+        "parameter_schema": NoSkillParameters,
         "version": "1.0.0",
         "cost": 1,
         "description": "Inspect scenario assignment linkage and unresolved host/recipient candidates.",
     },
     "inspect_conflicts": {
+        "parameter_schema": NoSkillParameters,
         "version": "1.0.0",
         "cost": 2,
         "description": "Query evidence catalog for conflict observations linked to selected batches.",
     },
     "verify_evidence_ref": {
+        "parameter_schema": NoSkillParameters,
         "version": "1.0.0",
         "cost": 1,
         "description": "Cross-check snapshot evidence references against live catalog integrity.",
@@ -52,19 +82,55 @@ SKILL_ALLOWLIST = frozenset(SKILL_CATALOG)
 @dataclass(frozen=True)
 class SkillRequest:
     skill_name: str
-    snapshot_id: UUID
-    params: dict
+    snapshot_id: UUID | None
+    params: NoSkillParameters | dict[str, object] | None
     reason: str
     candidates_considered: list[str]
     skipped: list[dict]
 
 
 class SecurityGuardrails:
-    """Deterministic enforcement of case boundary, skill allowlist, budget, and parameter safety."""
+    """Authorize only typed, case-scoped, read-only requests within budget."""
 
     def __init__(self, allowed_snapshot_id: UUID, budget_limit: int) -> None:
         self.allowed_snapshot_id = allowed_snapshot_id
         self.budget_limit = max(0, budget_limit)
+
+    def check(self, request: SkillRequest, *, budget_used: int) -> tuple[str, str]:
+        if type(request.snapshot_id) is not UUID or request.snapshot_id != self.allowed_snapshot_id:
+            return "denied", "cross_case_snapshot_access_denied"
+        name = self.audit_skill(request.skill_name)
+        if name == UNRECOGNIZED_SKILL:
+            return "denied", "skill_not_in_allowlist"
+        skill = SKILL_CATALOG[name]
+        if budget_used + skill["cost"] > self.budget_limit:
+            return "denied", "investigation_budget_exceeded"
+        reason = skill["parameter_schema"].rejection_reason(request.params)
+        return ("denied", reason) if reason else ("allowed", "guardrails_passed")
+
+    @staticmethod
+    def audit_skill(skill_name: object) -> str:
+        if type(skill_name) is str and skill_name in SKILL_ALLOWLIST:
+            return skill_name
+        return UNRECOGNIZED_SKILL
+
+    def replay_request(self, request: SkillRequest) -> dict:
+        name = self.audit_skill(request.skill_name)
+        snapshot_id = request.snapshot_id
+        return {
+            "skill_name": name,
+            "snapshot_id": str(self.allowed_snapshot_id)
+            if type(snapshot_id) is UUID and snapshot_id == self.allowed_snapshot_id else None,
+            "params": SKILL_CATALOG[name]["parameter_schema"].replay_value(request.params)
+            if name != UNRECOGNIZED_SKILL else {},
+            "reason": "external_reasoner_request",
+            "candidates_considered": [],
+            "skipped": [],
+        }
+
+
+class LegacyReplayGuardrails(SecurityGuardrails):
+    """Reproduce decisions in existing 1.1.0 bundles during offline replay only."""
 
     def check(self, request: SkillRequest, *, budget_used: int) -> tuple[str, str]:
         if request.snapshot_id != self.allowed_snapshot_id:
@@ -74,6 +140,8 @@ class SecurityGuardrails:
         cost = SKILL_CATALOG[request.skill_name]["cost"]
         if budget_used + cost > self.budget_limit:
             return "denied", "investigation_budget_exceeded"
+        if type(request.params) is NoSkillParameters:
+            return "allowed", "guardrails_passed"
         if not isinstance(request.params, dict):
             return "denied", "invalid_skill_params"
         for key, value in request.params.items():
@@ -247,7 +315,7 @@ class RuleAdaptivePolicy:
                     return SkillRequest(
                         skill_name=name,
                         snapshot_id=snapshot_id,
-                        params={},
+                        params=NoSkillParameters(),
                         reason="fixed_order_next_skill",
                         candidates_considered=[n for n in ordered if n not in executed],
                         skipped=[],
@@ -311,7 +379,7 @@ class RuleAdaptivePolicy:
         return SkillRequest(
             skill_name=chosen,
             snapshot_id=snapshot_id,
-            params={},
+            params=NoSkillParameters(),
             reason=reason,
             candidates_considered=[item[1] for item in scored],
             skipped=skipped,

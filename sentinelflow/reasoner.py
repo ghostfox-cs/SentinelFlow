@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -18,8 +17,10 @@ from sentinelflow.hypotheses import (
 )
 from sentinelflow.models import Claim, ClaimEvidenceLink, Hypothesis, InvestigationAction, InvestigationRun
 from sentinelflow.policy import (
+    LEGACY_REPLAY_POLICY_VERSION,
     POLICY_VERSION,
     SKILL_CATALOG,
+    LegacyReplayGuardrails,
     RuleAdaptivePolicy,
     SecurityGuardrails,
     SkillRequest,
@@ -187,6 +188,7 @@ def evaluate_investigation(
     use_competing_hypotheses: bool,
     use_sufficiency_gate: bool,
     capture_replay: bool = False,
+    legacy_replay: bool = False,
 ) -> dict:
     """Execute the same bounded rule investigation online and during offline replay."""
     snapshot_id = UUID(snapshot["snapshot_id"])
@@ -194,9 +196,21 @@ def evaluate_investigation(
     verified_payloads = observations.pop("verified_payloads")
     verified_conflict_pairs = observations.pop("verified_conflict_pairs")
     verifier = CitationVerifier.from_snapshot(snapshot, timeline, observations["evidence_integrity"])
-    if capture_replay and type(active_reasoner) not in (DeterministicRuleReasoner, RecordedMockReasoner):
+    built_in_policy = type(active_reasoner) is DeterministicRuleReasoner
+    trusted_trace = built_in_policy or legacy_replay
+    if capture_replay and (legacy_replay or not (built_in_policy or type(active_reasoner) is RecordedMockReasoner)):
         raise ValueError("Replay capture requires a built-in rule or recorded mock reasoner")
-    guardrails = SecurityGuardrails(allowed_snapshot_id=snapshot_id, budget_limit=budget_limit)
+    guardrail_type = LegacyReplayGuardrails if legacy_replay else SecurityGuardrails
+    guardrails = guardrail_type(allowed_snapshot_id=snapshot_id, budget_limit=budget_limit)
+    if trusted_trace:
+        reasoner_snapshot, reasoner_observations = snapshot, observations
+    else:
+        reasoner_snapshot = {"snapshot_id": str(snapshot_id)}
+        reasoner_observations = {
+            "event_count": len(timeline),
+            "coverage_gap_count": len(snapshot.get("gaps", [])),
+            "verified_evidence_refs": sorted(verifier.verified_refs),
+        }
 
     executed: set[str] = set()
     budget_used = 0
@@ -206,28 +220,30 @@ def evaluate_investigation(
 
     while True:
         remaining = budget_limit - budget_used
-        request = active_reasoner.select_next(snapshot, executed, observations, remaining)
+        request = active_reasoner.select_next(reasoner_snapshot, executed.copy(), reasoner_observations, remaining)
         if request is None:
             break
         if capture_replay and type(active_reasoner) is RecordedMockReasoner:
-            requests.append({**asdict(request), "snapshot_id": str(request.snapshot_id)})
+            requests.append(guardrails.replay_request(request))
         step_index += 1
         decision, guard_reason = guardrails.check(request, budget_used=budget_used)
         result_summary: dict = {}
+        audit_reason = guard_reason
         if decision == "allowed":
             budget_used += SKILL_CATALOG[request.skill_name]["cost"]
             executed.add(request.skill_name)
             result_summary = execute_readonly_skill(request.skill_name, snapshot, timeline, observations)
+            audit_reason = request.reason if trusted_trace else "external_reasoner_request"
         action_records.append({
             "step_index": step_index,
             "request_id": str(uuid4()),
             "at": timestamp(datetime.now(UTC)),
-            "skill_name": request.skill_name,
+            "skill_name": request.skill_name if legacy_replay else guardrails.audit_skill(request.skill_name),
             "guardrail_decision": decision,
-            "reason": request.reason if decision == "allowed" else guard_reason,
+            "reason": audit_reason,
             "guardrail_reason": guard_reason,
-            "candidates_considered": request.candidates_considered,
-            "skipped": request.skipped,
+            "candidates_considered": request.candidates_considered if trusted_trace else [],
+            "skipped": request.skipped if trusted_trace else [],
             "result": result_summary,
             "budget_used": budget_used,
         })
@@ -236,7 +252,7 @@ def evaluate_investigation(
         if step_index >= 16:
             break
 
-    extra_claims = active_reasoner.propose_extra_claims(snapshot, observations)
+    extra_claims = active_reasoner.propose_extra_claims(reasoner_snapshot, reasoner_observations)
     observations.update(observations["security_signals"])
     hypotheses, claims, sufficiency, rejected_claims = evaluate_hypotheses_and_sufficiency(
         run_id=run_id,
@@ -256,7 +272,7 @@ def evaluate_investigation(
         "run_id": str(run_id),
         "snapshot_id": str(snapshot_id),
         "case_id": snapshot.get("case_id"),
-        "policy_version": POLICY_VERSION,
+        "policy_version": LEGACY_REPLAY_POLICY_VERSION if legacy_replay else POLICY_VERSION,
         "ruleset_version": RULESET_VERSION,
         "reasoner_id": active_reasoner.reasoner_id,
         "budget_limit": budget_limit,
@@ -270,7 +286,7 @@ def evaluate_investigation(
         "actions": action_records,
     }
     if capture_replay:
-        if type(active_reasoner) is DeterministicRuleReasoner:
+        if built_in_policy:
             selector = {
                 "kind": "deterministic",
                 "fixed_order": active_reasoner._policy.fixed_order,
