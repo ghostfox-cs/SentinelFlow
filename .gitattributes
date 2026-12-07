@@ -6,4 +6,5 @@ fixtures/benchmark/v0.1.1/*.jsonl text eol=lf
 fixtures/benchmark/v0.2/*.json text eol=lf
 fixtures/benchmark/v0.2/real_slices/*.json text eol=lf
 fixtures/benchmark/v0.2/real_slices/*.jsonl text eol=lf
+fixtures/benchmark/v0.3/lanl-identity/*.jsonl text eol=lf
 scripts/run-phishing-demo.sh text eol=lf

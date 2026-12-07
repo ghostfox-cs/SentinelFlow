@@ -1,0 +1,34 @@
+{
+  "id": "lanl_identity_network_logon_001",
+  "domain": "identity_security",
+  "scenario": "cross_host_network_logon",
+  "source_kind": "real_lanl_cyber1",
+  "question": "Does LANL record a successful network logon by U748@DOM1 from C17693 to C728 at dataset second 151648?",
+  "slice": "auth.jsonl",
+  "expected_verdict": "supported",
+  "entities": {
+    "account": "U748@DOM1",
+    "source_host": "C17693",
+    "destination_host": "C728"
+  },
+  "evidence_refs": [
+    {"file": "auth.jsonl", "source_line": 29776465}
+  ],
+  "ground_truth": {
+    "source": "redteam.txt.gz",
+    "source_line": 3,
+    "dataset_second": 151648,
+    "account": "U748@DOM1",
+    "source_host": "C17693",
+    "destination_host": "C728"
+  },
+  "limitations": [
+    "The source clock is relative to the dataset epoch.",
+    "The authentication record and red-team label do not establish how the credentials were acquired or what happened after logon."
+  ],
+  "annotation_governance": {
+    "authorship_type": "ai_draft_pending_human_review",
+    "reviewer_id": null,
+    "human_signoff_required": true
+  }
+}
