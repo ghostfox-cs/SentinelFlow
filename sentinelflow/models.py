@@ -125,6 +125,16 @@ class GraphSnapshot(Base):
     sealed: Mapped[bool] = mapped_column(server_default="false")
 
 
+class CaseSubmission(Base):
+    __tablename__ = "case_submissions"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    module: Mapped[str] = mapped_column(String(32))
+    case_name: Mapped[str] = mapped_column(String(120))
+    source_id: Mapped[UUID | None]
+    snapshot_id: Mapped[UUID] = mapped_column(ForeignKey("graph_snapshots.id"))
+
+
 class SnapshotTimeline(Base):
     __tablename__ = "snapshot_timeline"
     __table_args__ = (CheckConstraint("position >= 0", name="ck_snapshot_position"),)

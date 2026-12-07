@@ -45,12 +45,12 @@
       </button>
 
       <div class="topbar-actions">
-        <button id="btn-replay-intro" type="button" class="ghost-btn" title="重播狐狸入场动画">↺ 入场动画</button>
+        <button id="open-intake" type="button" class="primary-btn" hidden>＋ 新建案件</button>
+        <a href="/lab" class="lab-link" id="lab-link" hidden>演练实验室 <span aria-hidden="true">↗</span></a>
         <button id="btn-theme" type="button" class="ghost-btn" title="切换深浅色主题">浅色</button>
         <button id="reload" type="button" class="ghost-btn">刷新案件</button>
-        <button id="btn-export-pkg" type="button" class="primary-btn" disabled>导出调查包</button>
-        <span class="mode-pill"><span class="mode-dot"></span>受控 · 只读</span>
-        <a href="/lab" class="lab-link">演练实验室 <span aria-hidden="true">↗</span></a>
+        <button id="btn-replay-intro" type="button" class="ghost-btn" title="重播狐狸入场动画">↺ 入场动画</button>
+        <span class="mode-pill" id="workspace-mode" hidden></span>
       </div>
     </header>
 
@@ -67,14 +67,14 @@
       <!-- Left Sidebar: Frozen Case Snapshots -->
       <aside class="sidebar" aria-labelledby="case-label">
         <div class="sidebar-head">
-          <h2 id="case-label">冻结案件快照</h2>
+          <h2 id="case-label">案件列表</h2>
           <span id="case-count" class="mono muted">0</span>
         </div>
         <div class="sidebar-search">
-          <input id="case-search" type="search" placeholder="筛选 case_id / 快照 ID…" aria-label="筛选案件快照">
+          <input id="case-search" type="search" placeholder="筛选案件名称或快照 ID" aria-label="筛选案件">
         </div>
         <nav id="cases" class="case-list" aria-label="案件快照"></nav>
-        <button id="more-cases" class="ghost-btn full-width" type="button" hidden>加载更多快照</button>
+        <button id="more-cases" class="ghost-btn full-width" type="button" hidden>加载更多案件</button>
       </aside>
 
       <!-- Center Main Workspace -->
@@ -87,7 +87,7 @@
                 <span id="verdict-seal" class="seal-chip" data-state="unknown">未</span>
                 <div>
                   <div class="verdict-title-row">
-                    <h1 id="case-title"></h1>
+                    <h1 id="case-title" tabindex="-1"></h1>
                     <span id="verdict" class="verdict-badge">未调查</span>
                   </div>
                   <p id="snapshot-label" class="mono muted"></p>
@@ -97,15 +97,19 @@
             </div>
             <dl id="facts" class="facts-grid"></dl>
             <div id="gaps" class="gap-banner gap-hatch mono" hidden></div>
+            <div class="case-actions">
+              <button id="view-report" type="button" class="primary-btn" disabled>查看调查报告</button>
+              <button id="btn-export-pkg" type="button" class="ghost-btn" disabled>导出调查包</button>
+            </div>
           </section>
 
           <!-- Tabs Navigation -->
           <div class="tabs-bar" role="tablist" aria-label="调查视图">
             <div class="tabs-group">
-              <button type="button" role="tab" class="tab-btn is-active" data-tab="swimlane" aria-selected="true">2D 四层攻击泳道</button>
-              <button type="button" role="tab" class="tab-btn" data-tab="timeline" aria-selected="false">UTC 时间线与主张</button>
-              <button type="button" role="tab" class="tab-btn" data-tab="hypotheses" aria-selected="false">竞争假设与报告核验</button>
-              <button type="button" role="tab" class="tab-btn" data-tab="policy" aria-selected="false">Policy 轨迹与调查包</button>
+              <button type="button" role="tab" class="tab-btn is-active" data-tab="swimlane" aria-selected="true">事件泳道</button>
+              <button type="button" role="tab" class="tab-btn" data-tab="timeline" aria-selected="false">时间线与证据</button>
+              <button type="button" role="tab" class="tab-btn" data-tab="hypotheses" aria-selected="false">假设与报告</button>
+              <button type="button" role="tab" class="tab-btn" data-tab="policy" aria-selected="false">审计与调查包</button>
             </div>
             <span id="tab-meta" class="mono muted tab-meta"></span>
           </div>
@@ -218,13 +222,14 @@
               <path d="M9.5 13.5l2.5 2 2.5-2"/>
             </svg>
           </div>
-          <h2>选择一个冻结案件快照</h2>
-          <p class="muted">运行离线 Demo 或导入遥测批次后，左侧将显示冻结的调查快照、四层泳道图谱与证据引用。</p>
+          <h1>案件调查工作台</h1>
+          <p id="workspace-hint" class="muted">从案件列表选择案件，查看调查结论、证据和报告。</p>
+          <button id="start-intake" type="button" class="primary-btn" hidden>新建案件</button>
         </section>
       </main>
 
       <!-- Right Docked Panel: Byte-Exact Evidence Inspector -->
-      <aside class="inspector" aria-labelledby="evidence-label">
+      <aside class="inspector" aria-labelledby="evidence-label" id="evidence-inspector" hidden>
         <div class="inspector-head">
           <h2 id="evidence-label">字节级证据核对</h2>
           <span id="insp-ref" class="mono muted small-text">—</span>
@@ -233,6 +238,26 @@
       </aside>
     </div>
   </div>
+
+  <dialog id="intake-dialog" class="intake-dialog" aria-labelledby="intake-title">
+    <div class="card-head">
+      <h2 id="intake-title">新建案件</h2>
+      <button id="close-intake" type="button" class="ghost-btn small-btn">取消</button>
+    </div>
+    <form id="intake-form" class="intake-form">
+      <fieldset id="intake-fields">
+        <label for="intake-name">案件名称</label>
+        <input id="intake-name" maxlength="120" required autofocus placeholder="例如：可疑邮件举报演练">
+        <label for="intake-module">调查模块</label>
+        <select id="intake-module" required></select>
+        <label for="intake-source">数据来源</label>
+        <select id="intake-source" aria-describedby="intake-source-hint"></select>
+        <p id="intake-source-hint" class="muted small-text"></p>
+      </fieldset>
+      <p id="intake-status" class="intake-status" role="status" hidden></p>
+      <button id="submit-intake" type="submit" class="primary-btn">提交并开始调查</button>
+    </form>
+  </dialog>
 
   <!-- Case Search Modal -->
   <div id="cmd-modal" class="cmd-modal" hidden>

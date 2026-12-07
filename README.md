@@ -83,7 +83,7 @@ docker compose up --build --wait
 curl.exe -fsS http://127.0.0.1:8000/ready
 ```
 
-Compose 依次启动 PostgreSQL、运行 Alembic 迁移和启动应用。收到 `{"status":"ready"}` 后，打开 [演练页面](http://127.0.0.1:8000/lab)。暂停可运行 `docker compose stop`，再次启动可运行 `docker compose up --wait`，数据保存在 PostgreSQL 数据卷中。
+Compose 依次启动 PostgreSQL、运行 Alembic 迁移和启动应用。收到 `{"status":"ready"}` 后，打开 [调查工作台](http://127.0.0.1:8000/)。暂停可运行 `docker compose stop`，再次启动可运行 `docker compose up --wait`，数据保存在 PostgreSQL 数据卷中。
 
 如果启动失败，先用 `docker info` 确认引擎就绪，再用 `dir compose.yaml` 确认当前目录。用以下命令查看容器状态和日志。
 
@@ -96,9 +96,17 @@ docker compose logs --tail 60 db migrate app
 
 若本机已有应用占用 8000，可在本地 `.env` 设置 `SENTINELFLOW_HOST_PORT`。发布用的空卷演练和证据归档见 [v0.1.1 发布验收](docs/release-v0.1.1.md)。
 
-## 运行演练
+## 在工作台提交 PSL 案件
 
-在演练页面创建并启动活动，然后点击 **回放演练**。参考回放生成 1 次模拟投递、1 次培训页查看、1 次举报和 2 条合成终端记录。同一活动重复回放时，统计和导出保持一致。页面提供 PSL 和合成终端事件的 JSONL 下载。
+1. 点击 **新建案件**，填写案件名称，选择 **钓鱼邮件演练（PSL）**。
+2. 数据来源默认是 **生成新的演练数据**，也可以选择一条已回放的演练。提交后系统会导入模拟邮件和合成终端事件，冻结快照并运行调查。
+3. 工作台自动打开调查结果。可在事件泳道和时间线核对证据，点击 **查看调查报告** 核验报告，或 **导出调查包**。之后可以从案件列表重新打开结果。
+
+案件提交适用于默认的本地 Compose 模式，受控调查接口提供只读访问。后续调查模块在 `sentinelflow/intake.py` 的 `MODULES` 注册来源查询和调查入口，沿用提交接口与快照结果页。
+
+## 在实验室运行演练
+
+在 [演练实验室](http://127.0.0.1:8000/lab) 创建活动，然后点击 **回放演练**。参考回放生成 1 次模拟投递、1 次培训页查看、1 次举报和 2 条合成终端记录。同一活动重复回放时，统计和导出保持一致。点击 **使用此演练新建案件** 可把当前活动带入工作台。页面也提供 PSL 和合成终端事件的 JSONL 下载。
 
 ## 通过 CLI 导入 Wazuh 和 PSL JSONL
 

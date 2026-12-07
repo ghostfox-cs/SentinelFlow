@@ -8,7 +8,7 @@ from uuid import UUID
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -19,14 +19,15 @@ from starlette.staticfiles import StaticFiles
 from sentinelflow import __version__, lab
 from sentinelflow.contracts import ROOT
 from sentinelflow.database import database_url, make_engine, make_session_factory
+from sentinelflow.intake import router as intake_router
 from sentinelflow.investigation import router as investigation_router
 from sentinelflow.investigation_security import InvestigationSecurity, configured_accounts
 from sentinelflow.models import (
-    Campaign, CanonicalEvent, EvidenceAudit, EvidenceRecord, EvidenceVerification, GraphSnapshot, LabEvent,
+    Campaign, CanonicalEvent, CaseSubmission, EvidenceAudit, EvidenceRecord, EvidenceVerification, GraphSnapshot, LabEvent,
     InvestigationAudit, RegisteredSourceInstance, SnapshotTimeline, SourceImportBatch, SourceImportRow,
 )
 from sentinelflow.serialization import json_line
-from sentinelflow.web import Database
+from sentinelflow.web import Database, require_local_post
 
 PAGE = Template((Path(__file__).parent / "templates/lab.html").read_text(encoding="utf-8"))
 
@@ -47,14 +48,6 @@ def page(title: str, body: str) -> HTMLResponse:
 
 def post_button(path: str, label: str) -> str:
     return f'<form action="{escape(path)}" method="post"><button>{escape(label)}</button></form>'
-
-
-def _require_local_post(request: Request) -> None:
-    origin = request.headers.get("origin")
-    if request.headers.get("sec-fetch-site") == "cross-site" or (
-        origin is not None and origin != str(request.base_url).rstrip("/")
-    ):
-        raise HTTPException(403, "Use the local exercise page")
 
 
 def _campaign(session: Session, campaign_id: UUID, *, lock: bool = False) -> Campaign:
@@ -103,6 +96,7 @@ def create_app(url: str | None = None) -> FastAPI:
                              if host.strip() and "*" not in host)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
     app.include_router(investigation_router)
+    app.include_router(intake_router)
 
     app.mount("/analyst/assets", StaticFiles(directory=Path(__file__).parent / "analyst_assets"), name="analyst-assets")
 
@@ -144,6 +138,8 @@ def create_app(url: str | None = None) -> FastAPI:
                 connection.execute(select(EvidenceAudit.id).limit(0))
                 connection.execute(select(InvestigationAudit.request_id).limit(0))
                 connection.execute(select(RegisteredSourceInstance.id).limit(0))
+                if accounts is None:
+                    connection.execute(select(CaseSubmission.id).limit(0))
         except SQLAlchemyError:
             return JSONResponse({"status": "unavailable"}, status_code=503)
         return {"status": "ready"}
@@ -153,8 +149,9 @@ def create_app(url: str | None = None) -> FastAPI:
         return RedirectResponse("/analyst", status_code=303)
 
     @app.get("/lab/console", include_in_schema=False)
-    def lab_back_to_console():
-        return RedirectResponse("/analyst", status_code=303)
+    def lab_back_to_console(activity: UUID | None = None):
+        target = f"/analyst?activity={activity}" if accounts is None and activity else "/analyst"
+        return RedirectResponse(target, status_code=303)
 
     @app.get("/lab", response_class=HTMLResponse)
     def lab_home(session: Database):
@@ -168,7 +165,7 @@ def create_app(url: str | None = None) -> FastAPI:
         body += f"<h2>最近的活动</h2><ul>{items}</ul>" if items else ""
         return page("本地安全意识演练", body)
 
-    @app.post("/lab", status_code=303, dependencies=[Depends(_require_local_post)])
+    @app.post("/lab", status_code=303, dependencies=[Depends(require_local_post)])
     def create_campaign(session: Database):
         campaign = lab.create_campaign(session)
         return RedirectResponse(f"/lab/{campaign.id}", status_code=303)
@@ -193,6 +190,8 @@ def create_app(url: str | None = None) -> FastAPI:
         body += f'<a class="download" href="{path}/events.jsonl">导出 PSL JSONL</a>'
         if campaign.terminal_replay is not None:
             body += f'<a class="download" href="{path}/terminal.jsonl">导出合成终端 JSONL</a>'
+            if accounts is None:
+                body += f'<a class="download" href="/lab/console?activity={campaign.id}">使用此演练新建案件</a>'
         body += "</div>"
         if campaign.started_at is not None:
             participant = lab.PARTICIPANT
@@ -211,7 +210,7 @@ def create_app(url: str | None = None) -> FastAPI:
 
     @app.post(
         "/lab/{campaign_id}/{operation}", status_code=303,
-        dependencies=[Depends(_require_local_post)],
+        dependencies=[Depends(require_local_post)],
     )
     def run_campaign(campaign_id: UUID, operation: Literal["start", "replay"], session: Database):
         campaign = _campaign(session, campaign_id, lock=True)
@@ -223,7 +222,7 @@ def create_app(url: str | None = None) -> FastAPI:
 
     @app.post(
         "/lab/{campaign_id}/inbox/{participant}/{action}",
-        dependencies=[Depends(_require_local_post)],
+        dependencies=[Depends(require_local_post)],
     )
     def inbox_action(
         campaign_id: UUID, participant: str, action: Literal["view", "report"], session: Database
