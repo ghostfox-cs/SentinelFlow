@@ -33,6 +33,7 @@ ROLE_ACTIONS = {
     "viewer": frozenset({"investigation:read"}),
     "analyst": frozenset({"investigation:read", "review:submit"}),
     "compliance_reviewer": frozenset({"investigation:read", "review:decide"}),
+    "case_admin": frozenset({"investigation:read", "review:submit", "review:decide"}),
 }
 MAX_ADDRESS_BUCKETS = 4096
 
@@ -82,6 +83,7 @@ def _account(name, data):
     all_cases = data["all_cases"]
     if (not actions or not actions <= ACTIONS or "investigation:read" not in actions
             or type(all_cases) is not bool
+            or (role == "case_admin" and all_cases)
             or any(not case.strip() or len(case) > 256 for case in allowed_cases)
             or not (all_cases or allowed_cases or snapshot_ids)
             or not isinstance(data["verifiers"], list) or not 1 <= len(data["verifiers"]) <= 4):

@@ -1,15 +1,50 @@
 import json
+from secrets import token_hex
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
+from psycopg import sql
 from sqlalchemy import select
+
+from sentinelflow.database import make_engine
 
 from sentinelflow.investigation_security import secret_digest
 from sentinelflow.main import create_app
 from sentinelflow.models import InvestigationAudit
 
 
-def test_review_roles_evidence_and_gate(postgres_url, monkeypatch, tmp_path):
+
+@pytest.fixture
+def review_connections(postgres_url):
+    engine = make_engine(postgres_url)
+    reader, writer = (f"sf_{kind}_{uuid4().hex}" for kind in ("reader", "writer"))
+    password = token_hex(24)
+    roles = [sql.Identifier(reader), sql.Identifier(writer)]
+    both = sql.SQL(", ").join(roles)
+    try:
+        with engine.begin() as connection:
+            db = connection.connection.driver_connection
+            schema = sql.Identifier(db.execute("SELECT current_schema()").fetchone()[0])
+            for role in roles:
+                db.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(role, sql.Literal(password)))
+            db.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(schema, both))
+            db.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(schema, both))
+            db.execute(sql.SQL("GRANT INSERT ON evidence_audit TO {}").format(both))
+            db.execute(sql.SQL("GRANT INSERT ON investigation_audit TO {}").format(roles[0]))
+            db.execute(sql.SQL("GRANT INSERT ON case_review_submissions, case_review_decisions TO {}").format(roles[1]))
+        yield tuple(postgres_url.set(username=role, password=password) for role in (reader, writer))
+    finally:
+        with engine.begin() as connection:
+            db = connection.connection.driver_connection
+            for name, role in zip((reader, writer), roles):
+                if db.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (name,)).fetchone():
+                    db.execute(sql.SQL("DROP OWNED BY {}").format(role))
+                    db.execute(sql.SQL("DROP ROLE {}").format(role))
+        engine.dispose()
+
+
+def test_review_roles_evidence_and_gate(postgres_url, review_connections, monkeypatch, tmp_path):
     local_app = create_app(postgres_url)
     with TestClient(local_app, base_url="http://localhost") as local:
         def create_case(name):
@@ -38,7 +73,8 @@ def test_review_roles_evidence_and_gate(postgres_url, monkeypatch, tmp_path):
     headers = {}
     accounts = {}
     for name, role, char in (("viewer", "viewer", "V"), ("analyst", "analyst", "A"),
-                             ("reviewer", "compliance_reviewer", "R")):
+                             ("reviewer", "compliance_reviewer", "R"),
+                             ("case-admin", "case_admin", "C")):
         secret = char * 44
         accounts[name] = {
             "role": role, "actions": ["investigation:read"], "case_ids": [], "snapshot_ids": [snapshot],
@@ -50,14 +86,32 @@ def test_review_roles_evidence_and_gate(postgres_url, monkeypatch, tmp_path):
     account_file.write_text(json.dumps({"schema_version": "1.0.0", "accounts": accounts}))
     monkeypatch.setenv("SENTINELFLOW_API_MODE", "controlled")
     monkeypatch.setenv("SENTINELFLOW_API_ACCOUNTS_FILE", str(account_file))
-    controlled_app = create_app(postgres_url)
+    reader, writer = review_connections
+    monkeypatch.delenv("SENTINELFLOW_REVIEW_DATABASE_URL", raising=False)
+    read_only_app = create_app(reader)
     payload = {
         "id": str(uuid4()), "run_id": run_id, "target": "gap:smtp_acceptance_unobserved",
         "finding": "supported", "notes": "Queue delivery was investigated with the original source records.",
         "evidence_refs": [evidence],
     }
+    with TestClient(read_only_app, base_url="http://localhost") as client:
+        review = client.get(path, headers=headers["case-admin"]).json()
+        assert not review["write_enabled"] and not review["can_submit"] and not review["can_decide"]
+        assert client.post(path, json=payload, headers=headers["case-admin"]).status_code == 403
+
+    monkeypatch.setenv("SENTINELFLOW_REVIEW_DATABASE_URL", reader.render_as_string(hide_password=False))
+    with TestClient(create_app(reader), base_url="http://localhost") as client:
+        assert client.get("/ready").status_code == 503
+
+    monkeypatch.setenv("SENTINELFLOW_REVIEW_DATABASE_URL", writer.render_as_string(hide_password=False))
+    controlled_app = create_app(reader)
     with TestClient(controlled_app, base_url="http://localhost") as client:
+        assert client.get("/ready").status_code == 200
         assert client.get(path).status_code == 401
+        review = client.get(path, headers=headers["case-admin"]).json()
+        assert review["account"] == {"name": "case-admin", "role": "case_admin"}
+        assert review["write_enabled"] and review["can_submit"] and review["can_decide"]
+        assert client.get(f"/api/v1/reviews/{other}", headers=headers["case-admin"]).status_code == 404
         assert client.post(path, json=payload, headers=headers["viewer"]).status_code == 403
         assert client.post(path, json=payload, headers=headers["reviewer"]).status_code == 403
         assert client.post(path, json=payload, headers=headers["analyst"]).json() == {
@@ -67,13 +121,14 @@ def test_review_roles_evidence_and_gate(postgres_url, monkeypatch, tmp_path):
                            headers=headers["analyst"]).status_code == 404
 
         payload["finding"] = "insufficient"
-        submitted = client.post(path, json=payload, headers=headers["analyst"])
+        submitted = client.post(path, json=payload, headers=headers["case-admin"])
         assert submitted.status_code == 201, submitted.text
-        assert submitted.json()["actor"] == "analyst"
-        assert client.post(path, json=payload, headers=headers["analyst"]).json() == submitted.json()
+        assert submitted.json()["actor"] == "case-admin"
+        assert client.post(path, json=payload, headers=headers["case-admin"]).json() == submitted.json()
         decision_path = f"{path}/{payload['id']}/decision"
         decision = {"run_id": run_id, "outcome": "accept", "notes": "The submission correctly documents missing SMTP acceptance."}
         assert client.post(decision_path, json=decision, headers=headers["analyst"]).status_code == 403
+        assert client.post(decision_path, json=decision, headers=headers["case-admin"]).status_code == 403
         assert client.post(decision_path, json={**decision, "run_id": str(uuid4())},
                            headers=headers["reviewer"]).status_code == 409
         accepted = client.post(decision_path, json=decision, headers=headers["reviewer"])

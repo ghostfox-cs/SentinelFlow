@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -13,7 +13,7 @@ from sentinelflow.investigation import _latest_run, _private_response, _read_evi
 from sentinelflow.investigation_security import EVIDENCE_PATTERN, REVIEWS_PATH
 from sentinelflow.models import ReviewDecision, ReviewSubmission, SnapshotTimeline
 from sentinelflow.serialization import timestamp
-from sentinelflow.web import Database, require_local_post
+from sentinelflow.web import Database, ReviewDatabase, require_local_post
 
 router = APIRouter(prefix=REVIEWS_PATH, tags=["reviews"], dependencies=[Depends(_private_response)])
 CAUSAL_RECOMMENDATION = "verify causal linkage between temporally adjacent cross-source events"
@@ -104,9 +104,10 @@ def _submission(row, decision=None):
 
 
 @router.get("/{snapshot_id}")
-def list_reviews(snapshot_id: UUID, session: Database, run_id: UUID | None = None) -> dict:
+def list_reviews(snapshot_id: UUID, request: Request, session: Database, run_id: UUID | None = None) -> dict:
     run = _latest_run(session, snapshot_id, run_id)
     principal = session.info.get("investigation_principal")
+    write_enabled = request.app.state.review_sessions is not None
     rows = session.execute(
         select(ReviewSubmission, ReviewDecision)
         .outerjoin(ReviewDecision, ReviewDecision.submission_id == ReviewSubmission.id)
@@ -117,13 +118,14 @@ def list_reviews(snapshot_id: UUID, session: Database, run_id: UUID | None = Non
         "run_id": run["run_id"], "targets": _targets(run["sufficiency"]),
         "items": [_submission(submission, decision) for submission, decision in rows],
         "account": {"name": principal.name, "role": principal.role} if principal else None,
-        "can_submit": principal is not None and "review:submit" in principal.actions,
-        "can_decide": principal is not None and "review:decide" in principal.actions,
+        "write_enabled": write_enabled,
+        "can_submit": write_enabled and principal is not None and "review:submit" in principal.actions,
+        "can_decide": write_enabled and principal is not None and "review:decide" in principal.actions,
     }
 
 
 @router.post("/{snapshot_id}", status_code=201, dependencies=[Depends(require_local_post)])
-def submit_review(snapshot_id: UUID, body: SubmissionInput, session: Database) -> dict:
+def submit_review(snapshot_id: UUID, body: SubmissionInput, session: ReviewDatabase) -> dict:
     actor = _review_actor(session, "review:submit")
     run = _current_run(session, snapshot_id, body.run_id)
     if body.target not in _targets(run["sufficiency"]):
@@ -138,7 +140,7 @@ def submit_review(snapshot_id: UUID, body: SubmissionInput, session: Database) -
 
 
 @router.post("/{snapshot_id}/{submission_id}/decision", dependencies=[Depends(require_local_post)])
-def decide_review(snapshot_id: UUID, submission_id: UUID, body: DecisionInput, session: Database) -> dict:
+def decide_review(snapshot_id: UUID, submission_id: UUID, body: DecisionInput, session: ReviewDatabase) -> dict:
     actor = _review_actor(session, "review:decide")
     _current_run(session, snapshot_id, body.run_id)
     proposal = session.get(ReviewSubmission, submission_id)

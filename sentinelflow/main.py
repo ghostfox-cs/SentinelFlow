@@ -75,6 +75,8 @@ def create_app(url: str | None = None) -> FastAPI:
     expected_heads = set(ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini"))).get_heads())
     accounts = configured_accounts()
     engine = make_engine(url or database_url())
+    review_url = os.environ.get("SENTINELFLOW_REVIEW_DATABASE_URL") if accounts is not None else None
+    review_engine = make_engine(review_url) if review_url else None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -82,12 +84,15 @@ def create_app(url: str | None = None) -> FastAPI:
             yield
         finally:
             engine.dispose()
+            if review_engine is not None:
+                review_engine.dispose()
 
     app = FastAPI(
         title="SentinelFlow", version=__version__, lifespan=lifespan,
         docs_url=None, redoc_url=None,
     )
     app.state.sessions = make_session_factory(engine)
+    app.state.review_sessions = make_session_factory(review_engine) if review_engine is not None else None
     security = InvestigationSecurity(accounts, app.state.sessions)
     app.state.investigation_security = security
     app.middleware("http")(security.middleware)
@@ -144,6 +149,30 @@ def create_app(url: str | None = None) -> FastAPI:
                 connection.execute(select(ReviewDecision.submission_id).limit(0))
                 if accounts is None:
                     connection.execute(select(CaseSubmission.id).limit(0))
+                if review_engine is not None:
+                    reader = connection.execute(text("""
+                        SELECT current_user AS role, current_database() AS db, current_schema() AS namespace,
+                               has_table_privilege('case_review_submissions', 'INSERT')
+                               OR has_table_privilege('case_review_decisions', 'INSERT') AS can_write_reviews
+                    """)).mappings().one()
+                    if reader["can_write_reviews"]:
+                        return JSONResponse({"status": "unavailable"}, status_code=503)
+            if review_engine is not None:
+                with review_engine.connect() as connection:
+                    ready_to_write = connection.scalar(text("""
+                        SELECT current_user <> :role
+                            AND current_database() = :db AND current_schema() = :namespace
+                            AND current_setting('transaction_read_only') = 'off'
+                            AND has_table_privilege('case_review_submissions', 'SELECT')
+                            AND has_table_privilege('case_review_submissions', 'INSERT')
+                            AND has_table_privilege('case_review_decisions', 'SELECT')
+                            AND has_table_privilege('case_review_decisions', 'INSERT')
+                            AND has_table_privilege('evidence_audit', 'INSERT')
+                            AND has_table_privilege('graph_snapshots', 'SELECT')
+                            AND has_table_privilege('investigation_runs', 'SELECT')
+                    """), {key: reader[key] for key in ("role", "db", "namespace")})
+                    if not ready_to_write:
+                        return JSONResponse({"status": "unavailable"}, status_code=503)
         except SQLAlchemyError:
             return JSONResponse({"status": "unavailable"}, status_code=503)
         return {"status": "ready"}

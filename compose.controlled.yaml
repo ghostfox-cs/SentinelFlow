@@ -5,6 +5,7 @@ services:
       SENTINELFLOW_API_ACCOUNTS_FILE: /run/secrets/investigation_accounts
       SENTINELFLOW_TRUSTED_HOSTS: "${SENTINELFLOW_TRUSTED_HOSTS:-}"
       SENTINELFLOW_DATABASE_URL: "${SENTINELFLOW_APP_DATABASE_URL:?Provide a database URL for controlled API access}"
+      SENTINELFLOW_REVIEW_DATABASE_URL: "${SENTINELFLOW_REVIEW_DATABASE_URL:-}"
     secrets:
       - investigation_accounts
 

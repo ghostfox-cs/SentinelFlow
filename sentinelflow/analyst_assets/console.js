@@ -101,6 +101,8 @@ async function request(path, payload) {
       "This finding requires verified evidence": "该核实结果需要引用已核验的证据。",
       "A scoped SMTP acceptance record is required": "需要本案邮件与收件人的真实 SMTP 接收记录。",
       "Causal review requires records from two different sources": "因果核实须引用两个不同来源的本案证据。",
+      "Review writing is disabled": "当前工作台尚未启用评测写入。",
+      "Review evidence references must be unique": "每条证据引用只能添加一次。",
       "Review evidence failed integrity verification": "引用的证据未通过完整性校验。",
       "Review decision already recorded": "该记录已经有复核决定，请刷新。",
       "A different account must review this submission": "请由其他账户进行独立复核。",
@@ -116,6 +118,7 @@ async function request(path, payload) {
 function showError(error) {
   if (error.status === 401) {
     token = "";
+    if (reviewDialog.open) reviewDialog.close();
     ++view;
     ++list;
     snapshot = "";
@@ -776,11 +779,15 @@ const reviewGuidance = {
   "gap:smtp_acceptance_unobserved": "按 Message-ID、收件人和时间窗查邮件服务器或网关日志；必要时用队列 ID 串联 SMTP 会话。须取得服务器已接受该邮件的记录。取得后导入证据并在续接快照重跑调查。",
   "relation:cross_source_causality": "选取两个不同来源的记录，逐项比对 Message-ID、链接标识、会话 ID、终端或进程标识，并核对时间顺序。仅有时间相邻时，请记录为证据不足。",
 };
-const roleLabels = { viewer: "查看者", analyst: "分析员", compliance_reviewer: "合规复核员" };
+const roleLabels = {
+  viewer: "查看者", analyst: "分析员", compliance_reviewer: "合规复核员", case_admin: "案件管理员",
+};
 const findingLabels = { supported: "证据支持", contradicted: "证据反驳", insufficient: "证据不足" };
 const reviewDialog = get("review-dialog");
 let reviewInput = null;
 let reviewEvidence = new Map();
+let reviewFocusTarget = "";
+let reviewRequest = 0;
 
 function reviewTitle(target) {
   if (target === "relation:cross_source_causality") return "跨来源事件因果关联";
@@ -795,12 +802,19 @@ function reviewButton(text, handler) {
   return button;
 }
 
-function focusReview(target) {
-  switchTab("review");
+function focusReviewHeading(target) {
   const heading = [...get("review-items").querySelectorAll("[data-review-target]")]
     .find((item) => item.dataset.reviewTarget === target);
-  heading?.focus();
-  heading?.scrollIntoView({ block: "nearest" });
+  if (!heading) return;
+  reviewFocusTarget = "";
+  heading.focus({ preventScroll: true });
+  heading.scrollIntoView({ block: "nearest" });
+}
+
+function focusReview(target) {
+  switchTab("review");
+  reviewFocusTarget = target;
+  focusReviewHeading(target);
 }
 
 function openReviewDialog(target, proposal = null) {
@@ -829,9 +843,16 @@ function renderReviewItems(data) {
   const account = get("review-account");
   account.textContent = data.account ? `${data.account.name} · ${roleLabels[data.account.role]}` : "本地预览";
   get("switch-account").hidden = !data.account;
-  get("review-status").textContent = data.account
-    ? "核实记录提交后由另一账户独立复核。系统结论以冻结快照和证据门控为准。"
-    : "使用受控工作台的分析员或合规复核员账号，可提交或复核核实记录。";
+  const status = get("review-status");
+  if (!data.account) {
+    status.textContent = "当前为本地预览。请在受控工作台使用已授权的账户处理核实记录。";
+  } else if (!data.write_enabled) {
+    status.textContent = "评测写入尚未启用。可以查看已有核实记录。";
+  } else if (data.can_submit || data.can_decide) {
+    status.textContent = "核实记录由另一账户独立复核。系统结论以冻结快照和证据门控为准。";
+  } else {
+    status.textContent = "当前账户可查看核实记录。";
+  }
   const byTarget = new Map();
   for (const item of data.items) {
     if (!byTarget.has(item.target)) byTarget.set(item.target, []);
@@ -850,6 +871,8 @@ function renderReviewItems(data) {
     if (!records.length) card.append(element("p", "尚未提交核实记录。", "muted small-text"));
     for (const item of records) {
       const entry = element("article", "", "review-record");
+      entry.dataset.reviewId = item.id;
+      entry.tabIndex = -1;
       const state = item.decision ? item.decision.outcome === "accept" ? "已复核" : "退回补证" : "待独立复核";
       entry.append(element("strong", `${findingLabels[item.finding]} · ${state}`),
         element("p", `${item.actor} · ${item.created_at}`, "muted small-text"),
@@ -871,18 +894,33 @@ function renderReviewItems(data) {
   }));
 }
 
-async function loadReviews(selectedView = view) {
+async function loadReviews(selectedView = view, savedId = "") {
   const id = snapshot;
+  const selectedRun = runId;
+  const generation = ++reviewRequest;
   try {
-    const data = await request(`${reviewApi}/${id}`);
-    if (selectedView !== view || data.run_id !== runId) return;
+    const data = await request(`${reviewApi}/${id}?run_id=${encodeURIComponent(selectedRun)}`);
+    if (generation !== reviewRequest || selectedView !== view || data.run_id !== selectedRun) return;
     renderReviewItems(data);
+    if (get("panel-review").hidden) return;
+    const record = savedId && get("review-items").querySelector(`[data-review-id="${savedId}"]`);
+    if (record) {
+      record.focus({ preventScroll: true });
+      record.scrollIntoView({ block: "nearest" });
+    } else if (reviewFocusTarget) {
+      focusReviewHeading(reviewFocusTarget);
+    }
   } catch (error) {
-    if (selectedView === view) get("review-status").textContent = error.message;
+    if (generation !== reviewRequest || selectedView !== view) return;
+    get("review-status").textContent = error.message;
+    if (error.status === 401) showError(error);
   }
 }
 
 get("review-close").addEventListener("click", () => reviewDialog.close());
+reviewDialog.addEventListener("close", () => {
+  if (!reviewDialog.open) reviewInput = null;
+});
 get("review-evidence").addEventListener("change", (event) => {
   const field = get("review-refs");
   const existing = new Set(field.value.split(/\s+/).filter(Boolean));
@@ -905,6 +943,7 @@ get("review-form").addEventListener("submit", async (event) => {
     return;
   }
   const endpoint = `${reviewApi}/${input.snapshot}`;
+  if (save.disabled) return;
   save.disabled = true;
   feedback.hidden = true;
   try {
@@ -915,8 +954,13 @@ get("review-form").addEventListener("submit", async (event) => {
         id: input.id, run_id: input.runId, target: input.target, finding: outcome, notes, evidence_refs: refsToSubmit,
       });
     }
-    if (input === reviewInput) reviewDialog.close();
-    if (input.snapshot === snapshot) await loadReviews();
+    if (input === reviewInput) {
+      reviewDialog.close();
+      showToast(input.proposal ? "复核决定已保存。" : "核实结果已提交，等待独立复核。");
+    }
+    if (input.snapshot === snapshot && input.runId === runId) {
+      await loadReviews(view, input.proposal?.id || input.id);
+    }
   } catch (error) {
     if (input === reviewInput) {
       feedback.textContent = error.message;
@@ -933,6 +977,7 @@ async function openCase(id, focus = false) {
   snapshot = id;
   runId = "";
   reviewEvidence = new Map();
+  reviewFocusTarget = "";
   if (reviewDialog.open) reviewDialog.close();
   get("review-items").replaceChildren();
   get("review-account").textContent = "";
@@ -1194,7 +1239,6 @@ get("connect").addEventListener("click", () => {
 });
 get("switch-account").addEventListener("click", () => {
   showError({ status: 401, message: "" });
-  if (reviewDialog.open) reviewDialog.close();
   get("token").focus();
 });
 get("token").addEventListener("keydown", (event) => { if (event.key === "Enter") get("connect").click(); });
@@ -1276,10 +1320,9 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !cmdModal.hidden) cmdModal.hidden = true;
 });
 
-// --- 3D Low-Poly Origami Sleeping-Fox Entrance Animation (Zero External Dependencies, 3.05s) ---
+// 3D low-poly sleeping fox in the header.
 let introRaf = null;
 const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
-const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const clamp01 = (t) => Math.max(0, Math.min(1, t));
 const lerp = (a, b, t) => a + (b - a) * t;
 
@@ -1293,7 +1336,7 @@ function rot3(p, rx, ry, rz) {
 
 function build3DFoxFaces({ bodyScale, sleepPose, gaitPhase, headRoll, headYaw, tailWag }) {
   const faces = [];
-  const addTri = (a, b, c, color, edge = false) => faces.push({ pts: [a, b, c], color, edge });
+  const addTri = (a, b, c, color) => faces.push({ pts: [a, b, c], color });
   const bs = bodyScale;
   const sp = sleepPose;
   const crouchY = sp * 11 * bs;
@@ -1325,33 +1368,33 @@ function build3DFoxFaces({ bodyScale, sleepPose, gaitPhase, headRoll, headYaw, t
 
   const VERM = [224, 90, 71], VERM2 = [204, 74, 56], CREAM = [245, 236, 224], DARK = [24, 28, 36], EARIN = [244, 212, 198];
 
-  addTri(brow, cheekL, bridge, VERM, true);
-  addTri(brow, bridge, cheekR, VERM, true);
-  addTri(bridge, cheekL, noseTip, VERM2, true);
-  addTri(bridge, noseTip, cheekR, VERM2, true);
-  addTri(cheekL, ruffL, chin, CREAM, true);
-  addTri(cheekL, chin, noseTip, CREAM, true);
-  addTri(cheekR, noseTip, chin, CREAM, true);
-  addTri(cheekR, chin, ruffR, CREAM, true);
+  addTri(brow, cheekL, bridge, VERM);
+  addTri(brow, bridge, cheekR, VERM);
+  addTri(bridge, cheekL, noseTip, VERM2);
+  addTri(bridge, noseTip, cheekR, VERM2);
+  addTri(cheekL, ruffL, chin, CREAM);
+  addTri(cheekL, chin, noseTip, CREAM);
+  addTri(cheekR, noseTip, chin, CREAM);
+  addTri(cheekR, chin, ruffR, CREAM);
   addTri(ruffL, jaw, chin, CREAM);
   addTri(chin, jaw, ruffR, CREAM);
-  addTri(crown, earLIn, brow, VERM, true);
-  addTri(crown, brow, earRIn, VERM, true);
+  addTri(crown, earLIn, brow, VERM);
+  addTri(crown, brow, earRIn, VERM);
   addTri(earLIn, cheekL, brow, VERM);
   addTri(earRIn, brow, cheekR, VERM);
-  addTri(crown, backL, cheekL, VERM2, true);
-  addTri(crown, cheekR, backR, VERM2, true);
+  addTri(crown, backL, cheekL, VERM2);
+  addTri(crown, cheekR, backR, VERM2);
   addTri(crown, nape, backL, VERM2);
   addTri(crown, backR, nape, VERM2);
   addTri(backL, ruffL, cheekL, CREAM);
   addTri(cheekR, ruffR, backR, CREAM);
 
-  addTri(earLT, earLOut, earLIn, EARIN, true);
-  addTri(earLT, earLBk, earLOut, VERM2, true);
-  addTri(earLT, earLIn, earLBk, VERM, true);
-  addTri(earRT, earRIn, earROut, EARIN, true);
-  addTri(earRT, earROut, earRBk, VERM2, true);
-  addTri(earRT, earRBk, earRIn, VERM, true);
+  addTri(earLT, earLOut, earLIn, EARIN);
+  addTri(earLT, earLBk, earLOut, VERM2);
+  addTri(earLT, earLIn, earLBk, VERM);
+  addTri(earRT, earRIn, earROut, EARIN);
+  addTri(earRT, earROut, earRBk, VERM2);
+  addTri(earRT, earRBk, earRIn, VERM);
 
   addTri(eyeL1, eyeL3, eyeL2, DARK);
   addTri(eyeR1, eyeR2, eyeR3, DARK);
@@ -1433,408 +1476,122 @@ function build3DFoxFaces({ bodyScale, sleepPose, gaitPhase, headRoll, headYaw, t
   return faces;
 }
 
-function samplePolyline(pts, n) {
-  const segs = [];
-  let total = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
-    segs.push(d);
-    total += d;
-  }
-  const out = [];
-  for (let k = 0; k < n; k++) {
-    const target = (k / (n - 1)) * total;
-    let acc = 0, idx = 0;
-    while (idx < segs.length - 1 && acc + segs[idx] < target) { acc += segs[idx]; idx++; }
-    const t = segs[idx] > 0 ? (target - acc) / segs[idx] : 0;
-    out.push([lerp(pts[idx][0], pts[idx + 1][0], t), lerp(pts[idx][1], pts[idx + 1][1], t)]);
-  }
-  return out;
+const introCanvas = get("intro-3d-canvas");
+const introButton = get("btn-replay-intro");
+const foxSlot = get("header-fox-slot");
+const foxIcon = foxSlot.querySelector("svg");
+const topbar = introCanvas.parentElement;
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+function sizeFoxCanvas(ctx) {
+  const width = introCanvas.clientWidth;
+  const height = introCanvas.clientHeight;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  introCanvas.width = Math.round(width * dpr);
+  introCanvas.height = Math.round(height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { width, height };
 }
 
-const SHAPE_S = samplePolyline([
-  [7.5, -9.5], [5.0, -12.5], [0.5, -13.5], [-4.5, -12.5], [-7.5, -9.2],
-  [-7.5, -5.0], [-4.5, -1.8], [0.5, -0.2], [5.5, 1.6], [8.0, 5.0],
-  [7.8, 9.5], [4.5, 12.8], [-0.5, 13.5], [-5.5, 12.4], [-8.2, 9.2],
-], 48);
+function drawFox(ctx, { width, height }, pose, worldYaw, modelScale) {
+  ctx.clearRect(0, 0, width, height);
+  const cx = width / 2, cy = height / 2;
+  const lightDir = [0.35, -0.65, 0.67];
+  const worldPitch = 0.14;
+  const faces = build3DFoxFaces({ bodyScale: 1, headRoll: 0, headYaw: 0, ...pose });
+  const projected = faces.map((f) => {
+    const worldPts = f.pts.map((pt) => rot3(pt, worldPitch, worldYaw, 0));
+    const u = [worldPts[1][0] - worldPts[0][0], worldPts[1][1] - worldPts[0][1], worldPts[1][2] - worldPts[0][2]];
+    const v = [worldPts[2][0] - worldPts[0][0], worldPts[2][1] - worldPts[0][1], worldPts[2][2] - worldPts[0][2]];
+    const nx = u[1] * v[2] - u[2] * v[1], ny = u[2] * v[0] - u[0] * v[2], nz = u[0] * v[1] - u[1] * v[0];
+    const nlen = Math.hypot(nx, ny, nz) || 1;
+    const shade = 0.62 + Math.abs((nx * lightDir[0] + ny * lightDir[1] + nz * lightDir[2]) / nlen) * 0.42;
+    const avgZ = (worldPts[0][2] + worldPts[1][2] + worldPts[2][2]) / 3;
+    const screenPts = worldPts.map(([x, y, z]) => {
+      const persp = 440 / (440 - z);
+      return [cx + x * modelScale * persp, cy + y * modelScale * persp];
+    });
+    return { screenPts, avgZ, color: f.color, shade };
+  });
 
-function makeLineShape(ang, halfLen) {
-  const dx = Math.cos(ang) * halfLen, dy = Math.sin(ang) * halfLen;
-  return samplePolyline([[-dx, -dy], [dx, dy]], 48);
-}
-
-const SHAPE_BOX = (() => {
-  const r = 8, h = 16, pts = [];
-  const arc = (cx, cy, a0, a1) => {
-    for (let i = 0; i <= 6; i++) {
-      const a = lerp(a0, a1, i / 6);
-      pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
-    }
-  };
-  arc(h - r, -h + r, -Math.PI / 2, 0);
-  arc(h - r, h - r, 0, Math.PI / 2);
-  arc(-h + r, h - r, Math.PI / 2, Math.PI);
-  arc(-h + r, -h + r, Math.PI, Math.PI * 1.5);
-  pts.push(pts[0]);
-  return samplePolyline(pts, 48);
-})();
-
-function drawWrappedSegment(ctx, pts, startFrac, endFrac) {
-  const N = pts.length - 1;
-  const steps = Math.max(2, Math.round((endFrac - startFrac) * N));
-  ctx.beginPath();
-  for (let i = 0; i <= steps; i++) {
-    const f = startFrac + ((endFrac - startFrac) * i) / steps;
-    const wrapped = ((f % 1) + 1) % 1;
-    const pos = wrapped * N;
-    const idx = Math.floor(pos) % N;
-    const frac = pos - Math.floor(pos);
-    const x = lerp(pts[idx][0], pts[idx + 1][0], frac);
-    const y = lerp(pts[idx][1], pts[idx + 1][1], frac);
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  projected.sort((a, b) => a.avgZ - b.avgZ);
+  ctx.save();
+  for (const tri of projected) {
+    const [r, g, b] = tri.color.map((ch) => Math.min(255, Math.round(ch * tri.shade)));
+    ctx.beginPath();
+    ctx.moveTo(tri.screenPts[0][0], tri.screenPts[0][1]);
+    ctx.lineTo(tri.screenPts[1][0], tri.screenPts[1][1]);
+    ctx.lineTo(tri.screenPts[2][0], tri.screenPts[2][1]);
+    ctx.closePath();
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.14)";
+    ctx.lineWidth = 0.7;
+    ctx.stroke();
   }
-  ctx.stroke();
+  ctx.restore();
+
 }
 
-function finishIntroImmediate() {
-  if (introRaf) { cancelAnimationFrame(introRaf); introRaf = null; }
-  const overlay = get("intro-overlay");
-  const canvas = get("intro-3d-canvas");
-  const app = get("app-shell");
-  const headerSlot = get("header-fox-slot");
-  overlay.hidden = true;
-  overlay.style.opacity = "0";
-  canvas.hidden = true;
-  app.classList.remove("is-hidden");
-  headerSlot.style.opacity = "1";
+function finishIntroAnimation() {
+  if (introRaf !== null) cancelAnimationFrame(introRaf);
+  introRaf = null;
+  foxSlot.append(introCanvas);
+  introCanvas.style.removeProperty("transform");
+  const ctx = introCanvas.getContext("2d");
+  introCanvas.hidden = !ctx;
+  foxIcon.toggleAttribute("hidden", Boolean(ctx));
+  if (ctx) {
+    drawFox(ctx, sizeFoxCanvas(ctx), { sleepPose: 1, gaitPhase: 0, tailWag: 0 }, -0.65, 0.25);
+  }
 }
 
 function playIntroAnimation() {
-  if (introRaf) { cancelAnimationFrame(introRaf); introRaf = null; }
-  const overlay = get("intro-overlay");
-  const canvas = get("intro-3d-canvas");
-  const ctx = canvas.getContext("2d");
-  const app = get("app-shell");
-  const brand = get("intro-brand");
-  const letterS = get("intro-letter-s");
-  const restWord = get("intro-rest");
-  const headerSlot = get("header-fox-slot");
-
-  app.classList.add("is-hidden");
-  headerSlot.style.opacity = "0";
-  overlay.hidden = false;
-  overlay.style.opacity = "1";
-  canvas.hidden = false;
-  brand.style.opacity = "0";
-  brand.style.transform = "translateY(0px)";
-  letterS.style.opacity = "1";
-  letterS.style.transform = "none";
-  letterS.style.color = "";
-  restWord.style.opacity = "1";
-  restWord.style.transform = "none";
-
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const W = window.innerWidth, H = window.innerHeight;
-  canvas.width = Math.floor(W * dpr);
-  canvas.height = Math.floor(H * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-  const startX = W / 2, startY = H / 2 - 24;
-  const slotRect = headerSlot.getBoundingClientRect();
-  const endX = slotRect.left + slotRect.width / 2;
-  const endY = slotRect.top + slotRect.height / 2;
-  const sr0 = letterS.getBoundingClientRect();
-  const sStartX = sr0.left + sr0.width / 2;
-  const sStartY = sr0.top + sr0.height / 2;
-  const restStyle = getComputedStyle(restWord);
-  const exactFont = `${restStyle.fontWeight} ${restStyle.fontSize} ${restStyle.fontFamily}`;
-
-  let entryIdx = 0, bestDist = Infinity;
-  for (let i = 0; i < SHAPE_BOX.length - 1; i++) {
-    const d = Math.hypot((endX + SHAPE_BOX[i][0]) - sStartX, (endY + SHAPE_BOX[i][1]) - (sStartY + 3));
-    if (d < bestDist) { bestDist = d; entryIdx = i; }
+  if (reducedMotion.matches || document.hidden || !introButton.getClientRects().length) {
+    finishIntroAnimation();
+    return;
   }
-  const entryFrac = entryIdx / (SHAPE_BOX.length - 1);
-  const borderEntryX = endX + SHAPE_BOX[entryIdx][0];
-  const borderEntryY = endY + SHAPE_BOX[entryIdx][1];
-  const launchAngle = Math.atan2(borderEntryY - (sStartY + 3), borderEntryX - sStartX);
-  const SHAPE_LINE = makeLineShape(launchAngle, 20);
-  brand.style.transform = "translateY(8px)";
-
-  const trailPts = [];
-  let lastTrailT = 0;
-  const t0 = performance.now();
-  const lightDir = [0.35, -0.65, 0.67];
-  const isLightTheme = () => document.documentElement.dataset.theme === "light";
-
-  function draw2DFoxIcon(alpha) {
-    if (alpha <= 0.01) return;
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.translate(endX - 10, endY - 10);
-    const sc = 20 / 24;
-    ctx.scale(sc, sc);
-    ctx.strokeStyle = "#E05A47";
-    ctx.lineWidth = 1.9;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    ctx.moveTo(4, 4); ctx.lineTo(8, 9); ctx.lineTo(16, 9); ctx.lineTo(20, 4);
-    ctx.lineTo(18.5, 13.5); ctx.lineTo(12, 20); ctx.lineTo(5.5, 13.5); ctx.closePath();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(9.5, 13.5); ctx.lineTo(12, 15.5); ctx.lineTo(14.5, 13.5);
-    ctx.stroke();
-    ctx.restore();
-  }
+  if (introRaf !== null) cancelAnimationFrame(introRaf);
+  const ctx = introCanvas.getContext("2d");
+  if (!ctx) return;
+  topbar.prepend(introCanvas);
+  introCanvas.hidden = false;
+  foxIcon.setAttribute("hidden", "");
+  const size = sizeFoxCanvas(ctx);
+  const start = performance.now();
 
   function tick(now) {
-    const s = (now - t0) / 1000;
-    ctx.clearRect(0, 0, W, H);
-
-    let cx = startX, cy = startY, modelScale = 1.48, opacity = 1.0;
-    let fillAlpha = 1.0, wireBoost = 0.0, icon2DAlpha = 0.0;
-    let worldYaw = 0.08, worldPitch = 0.14, headRoll = 0, headYaw = 0;
-    let bodyScale = 1.0, sleepPose = 1.0, gaitPhase = 0, tailWag = 0;
-
-    if (s < 0.72) {
-      const pIn = easeOutCubic(clamp01(s / 0.26));
-      opacity = pIn;
-      modelScale = lerp(1.22, 1.48, pIn);
-      worldYaw = 0.08 + Math.sin(s * 2.2) * 0.03;
-      tailWag = s * 3.8;
-      const bIn = easeOutCubic(clamp01((s - 0.06) / 0.22));
-      brand.style.opacity = String(bIn);
-      brand.style.transform = `translateY(${((1 - bIn) * 8).toFixed(1)}px)`;
-    } else if (s < 0.96) {
-      brand.style.opacity = "1";
-      brand.style.transform = "translateY(0)";
-      worldYaw = 0.08 + Math.sin(s * 2.2) * 0.03;
-      tailWag = s * 3.8;
-    } else if (s < 1.34) {
-      const p = easeInOutCubic((s - 0.96) / 0.38);
-      const ripP = easeOutCubic(clamp01((s - 0.96) / 0.24));
-      if (ripP < 1) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(sStartX - 2, sStartY - 8, 8 + ripP * 28, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(224, 90, 71, ${((1 - ripP) * 0.60).toFixed(2)})`;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        ctx.restore();
-      }
-      sleepPose = 1.0 - p;
-      worldYaw = lerp(0.08, -0.45, p);
-      worldPitch = lerp(0.14, 0.16, p);
-      headRoll = Math.sin(p * Math.PI * 2.5) * 0.24 * (1 - p * 0.4);
-      modelScale = lerp(1.48, 1.36, p);
-      tailWag = s * 10.5;
-    } else if (s < 1.56) {
-      const p = easeInOutCubic((s - 1.34) / 0.22);
-      sleepPose = 0.0;
-      worldYaw = lerp(-0.45, -1.78, p);
-      worldPitch = lerp(0.16, 0.18, p);
-      modelScale = lerp(1.36, 1.24, p);
-      tailWag = s * 13.0;
-      restWord.style.opacity = String(1 - p);
-      restWord.style.transform = `translateX(${(10 * p).toFixed(1)}px)`;
-    } else if (s < 2.04) {
-      const p = easeInOutCubic((s - 1.56) / 0.48);
-      sleepPose = 0.0;
-      worldYaw = -1.78;
-      worldPitch = 0.18;
-      gaitPhase = (s - 1.56) * 26.0;
-      tailWag = s * 15.0;
-      cx = lerp(startX, endX, p);
-      cy = lerp(startY, endY + 3, p) + Math.sin(p * Math.PI) * -28;
-      modelScale = lerp(1.24, 0.68, p);
-      brand.style.opacity = "0";
-      if (s - lastTrailT > 0.10) {
-        lastTrailT = s;
-        trailPts.push({ x: cx + 8, y: cy + 10, born: s });
-      }
-    } else if (s < 2.38) {
-      const p = easeOutCubic((s - 2.04) / 0.34);
-      cx = endX;
-      cy = endY + 3;
-      sleepPose = 0.0;
-      bodyScale = Math.max(0, 1 - p * 1.8);
-      worldYaw = lerp(-1.78, 0.0, p);
-      worldPitch = lerp(0.18, 0.0, p);
-      headYaw = Math.sin(p * Math.PI) * 0.20;
-      headRoll = Math.sin(p * Math.PI) * -0.06;
-      modelScale = lerp(0.68, 0.44, p);
-    } else if (s < 3.05) {
-      cx = endX;
-      cy = endY + 3;
-      sleepPose = 0.0;
-      bodyScale = 0.0;
-      worldYaw = 0.0;
-      worldPitch = 0.0;
-      modelScale = 0.44;
-      const morphP = clamp01((s - 2.38) / 0.32);
-      fillAlpha = Math.max(0, 1 - morphP * 1.45);
-      wireBoost = Math.sin(morphP * Math.PI);
-      opacity = Math.max(0, 1 - clamp01((morphP - 0.40) / 0.60));
-      const pEnd = clamp01((s - 2.52) / 0.53);
-      app.classList.remove("is-hidden");
-      overlay.style.opacity = String(Math.max(0, 1 - easeOutCubic(Math.min(1, pEnd * 1.4))));
-      headerSlot.style.opacity = String(easeOutCubic(clamp01(pEnd / 0.45)));
-      icon2DAlpha = Math.min(easeOutCubic(morphP), pEnd < 0.55 ? 1.0 : Math.max(0, 1 - (pEnd - 0.55) / 0.35));
-    } else {
-      finishIntroImmediate();
+    const elapsed = Math.max(0, now - start);
+    if (elapsed >= 1380) {
+      finishIntroAnimation();
       return;
     }
-
-    draw2DFoxIcon(icon2DAlpha);
-
-    const fgRgb = isLightTheme() ? [24, 26, 31] : [241, 245, 249];
-    const vermRgb = [224, 90, 71];
-    const mixCol = (t, a = 1) => `rgba(${Math.round(lerp(fgRgb[0], vermRgb[0], t))},${Math.round(lerp(fgRgb[1], vermRgb[1], t))},${Math.round(lerp(fgRgb[2], vermRgb[2], t))},${a.toFixed(2)})`;
-
-    if (s < 0.72) {
-      letterS.style.opacity = "1";
-      letterS.style.color = "";
-      letterS.style.transform = "none";
-    } else if (s < 0.96) {
-      const p = easeOutCubic((s - 0.72) / 0.24);
-      letterS.style.opacity = "1";
-      letterS.style.color = mixCol(p, 1);
-      letterS.style.transform = `translateY(${(p * 3).toFixed(1)}px) rotate(${(-20.6 * p).toFixed(1)}deg)`;
-    } else if (s < 1.56) {
-      letterS.style.opacity = "1";
-      letterS.style.color = mixCol(1, 1);
-      letterS.style.transform = "translateY(3.0px) rotate(-20.6deg)";
-    } else if (s < 2.38) {
-      letterS.style.opacity = "0";
-      const p = easeInOutCubic((s - 1.56) / 0.82);
-      const sx = lerp(sStartX, borderEntryX, p);
-      const sy = lerp(sStartY + 3, borderEntryY, p);
-      const textFade = Math.max(0, 1 - p / 0.16);
-      const curveIn = Math.min(1, p / 0.14);
-      const straighten = easeInOutCubic(clamp01((p - 0.04) / 0.44));
-      const rot = lerp(-0.36, 0, straighten);
-      const lenScale = lerp(1.0, 0.36, p);
-      const strokeW = lerp(3.6, 1.35, p);
-
-      if (textFade > 0.01) {
-        ctx.save();
-        ctx.translate(sx, sy);
-        ctx.rotate(-0.36);
-        ctx.scale(lenScale, lenScale);
-        ctx.font = exactFont;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillStyle = mixCol(1, textFade);
-        ctx.fillText("S", 0, 0);
-        ctx.restore();
-      }
-
-      ctx.save();
-      ctx.translate(sx, sy);
-      ctx.rotate(rot);
-      ctx.scale(lenScale, lenScale);
-      ctx.beginPath();
-      for (let i = 0; i < 48; i++) {
-        const px = lerp(SHAPE_S[i][0], SHAPE_LINE[i][0], straighten);
-        const py = lerp(SHAPE_S[i][1], SHAPE_LINE[i][1], straighten);
-        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-      }
-      ctx.strokeStyle = `rgba(224, 90, 71, ${(curveIn * lerp(0.98, 0.86, p)).toFixed(2)})`;
-      ctx.lineWidth = strokeW / lenScale;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.stroke();
-      ctx.restore();
-    } else if (s < 3.05) {
-      letterS.style.opacity = "0";
-      const p = easeInOutCubic((s - 2.38) / 0.67);
-      const laps = p * 2.0;
-      const baseAlpha = Math.min(1, p * 1.6) * (1 - clamp01((p - 0.72) / 0.28));
-      const tailLen = lerp(0.55, 0.22, p);
-
-      ctx.save();
-      ctx.translate(endX, endY);
-      if (p > 0.22) {
-        ctx.beginPath();
-        SHAPE_BOX.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
-        ctx.closePath();
-        ctx.fillStyle = `rgba(224, 90, 71, ${(baseAlpha * 0.12).toFixed(2)})`;
-        ctx.strokeStyle = `rgba(224, 90, 71, ${(baseAlpha * 0.45).toFixed(2)})`;
-        ctx.lineWidth = lerp(1.35, 1.0, p);
-        ctx.fill();
-        ctx.stroke();
-      }
-      const headPos = entryFrac + laps;
-      const tailPos = Math.max(entryFrac, headPos - tailLen);
-      ctx.strokeStyle = `rgba(224, 90, 71, ${((1 - clamp01((p - 0.70) / 0.30)) * 0.95).toFixed(2)})`;
-      ctx.lineWidth = lerp(1.5, 1.05, p);
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      drawWrappedSegment(ctx, SHAPE_BOX, tailPos, headPos);
-      ctx.restore();
-    }
-
-    for (const pt of trailPts) {
-      const age = s - pt.born;
-      if (age < 0.65) {
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 3.0 * (1 - age / 0.9), 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(224, 90, 71, ${((1 - age / 0.65) * 0.52).toFixed(2)})`;
-        ctx.fill();
-      }
-    }
-
-    const faces = build3DFoxFaces({ bodyScale, sleepPose, gaitPhase, headRoll, headYaw, tailWag });
-    const projected = faces.map((f) => {
-      const worldPts = f.pts.map((pt) => rot3(pt, worldPitch, worldYaw, 0));
-      const u = [worldPts[1][0] - worldPts[0][0], worldPts[1][1] - worldPts[0][1], worldPts[1][2] - worldPts[0][2]];
-      const v = [worldPts[2][0] - worldPts[0][0], worldPts[2][1] - worldPts[0][1], worldPts[2][2] - worldPts[0][2]];
-      const nx = u[1] * v[2] - u[2] * v[1], ny = u[2] * v[0] - u[0] * v[2], nz = u[0] * v[1] - u[1] * v[0];
-      const nlen = Math.hypot(nx, ny, nz) || 1;
-      const shade = 0.62 + Math.abs((nx * lightDir[0] + ny * lightDir[1] + nz * lightDir[2]) / nlen) * 0.42;
-      const avgZ = (worldPts[0][2] + worldPts[1][2] + worldPts[2][2]) / 3;
-      const screenPts = worldPts.map(([x, y, z]) => {
-        const persp = 440 / (440 - z);
-        return [cx + x * modelScale * persp, cy + y * modelScale * persp];
-      });
-      return { screenPts, avgZ, color: f.color, shade, edge: f.edge };
-    });
-
-    projected.sort((a, b) => a.avgZ - b.avgZ);
-    ctx.save();
-    ctx.globalAlpha = opacity;
-    for (const tri of projected) {
-      const [r, g, b] = tri.color.map((ch) => Math.min(255, Math.round(ch * tri.shade)));
-      ctx.beginPath();
-      ctx.moveTo(tri.screenPts[0][0], tri.screenPts[0][1]);
-      ctx.lineTo(tri.screenPts[1][0], tri.screenPts[1][1]);
-      ctx.lineTo(tri.screenPts[2][0], tri.screenPts[2][1]);
-      ctx.closePath();
-      if (fillAlpha > 0.02) {
-        ctx.fillStyle = `rgba(${r},${g},${b},${fillAlpha.toFixed(2)})`;
-        ctx.fill();
-      }
-      if (wireBoost > 0.05 && tri.edge) {
-        ctx.strokeStyle = `rgba(224,90,71,${(0.35 + wireBoost * 0.65).toFixed(2)})`;
-        ctx.lineWidth = 1.25;
-        ctx.stroke();
-      } else if (fillAlpha > 0.1) {
-        ctx.strokeStyle = "rgba(255,255,255,0.14)";
-        ctx.lineWidth = 0.7;
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-
+    const wake = easeOutCubic(clamp01(elapsed / 200));
+    const run = clamp01((elapsed - 200) / 920);
+    const distance = run * run * (3 - 2 * run);
+    const settle = easeOutCubic(clamp01((elapsed - 1120) / 260));
+    const bar = topbar.getBoundingClientRect();
+    const from = introButton.getBoundingClientRect();
+    const to = foxSlot.getBoundingClientRect();
+    const x = lerp(from.left + from.width / 2, to.left + to.width / 2, distance);
+    const y = lerp(from.top + from.height / 2, to.top + to.height / 2, distance);
+    introCanvas.style.transform = `translate(${x - bar.left - size.width / 2}px, ${y - bar.top - size.height / 2}px)`;
+    drawFox(ctx, size, {
+      sleepPose: 1 - wake * (1 - settle),
+      gaitPhase: run * 9 * Math.PI,
+      tailWag: elapsed * 0.015 * (1 - settle),
+    }, lerp(lerp(-0.65, -1.42, wake), -0.65, settle), lerp(0.47, 0.25, settle));
     introRaf = requestAnimationFrame(tick);
   }
 
   introRaf = requestAnimationFrame(tick);
 }
 
-get("intro-skip").addEventListener("click", finishIntroImmediate);
-get("btn-replay-intro").addEventListener("click", playIntroAnimation);
+introButton.addEventListener("click", playIntroAnimation);
+reducedMotion.addEventListener("change", finishIntroAnimation);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) finishIntroAnimation();
+});
 
 get("view-report").addEventListener("click", () => {
   switchTab("hypotheses");
@@ -1951,5 +1708,8 @@ get("intake-form").addEventListener("submit", async (event) => {
   }
 });
 
-configureIntake();
+configureIntake().then(() => {
+  if (intakeDialog.open) finishIntroAnimation();
+  else playIntroAnimation();
+});
 loadCases(0, query().get("snapshot"));

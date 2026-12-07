@@ -329,23 +329,31 @@ docker compose up --build --wait
 | `viewer` 查看者 | 查看授权案件、证据元数据和核实记录 |
 | `analyst` 分析员 | 查看授权案件并提交证据、核实结论和依据 |
 | `compliance_reviewer` 合规复核员 | 对另一账户提交的记录接受或退回补证 |
+| `case_admin` 案件管理员 | 在指定案件提交核实或复核另一账户的记录 |
 
 管理员通过验证文件开通、撤销账户和更改角色。旧账户沿用查看者角色。原始证据下载单独通过 `--raw` 授权。
 
 ```bash
-python -m sentinelflow.credentials analyst-01 --role analyst --case-id YOUR_CASE_ID \
-  --verifiers analyst-01.verifiers.json --token-file analyst-01.token
+python -m sentinelflow.credentials case-admin-01 --role case_admin --case-id YOUR_CASE_ID \
+  --verifiers case-admin-01.verifiers.json --token-file case-admin-01.token
 python -m sentinelflow.credentials reviewer-01 --role compliance_reviewer --case-id YOUR_CASE_ID \
   --verifiers reviewer-01.verifiers.json --token-file reviewer-01.token
 ```
 
 将各 verifier 条目合并到部署用 `investigation-accounts.json` 的 `accounts` 对象。仅将个人令牌交给账户持有人。撤销账户时删除相应条目。轮换令牌时为同一账户添加新 verifier，完成切换后移除旧 verifier。更新文件后重启应用加载配置。
 
-在 PostgreSQL 创建独立 API 登录角色。应用角色由
-`scripts/configure_investigation_role.sql` 授予读取、追加核实记录和审计所需权限，
-迁移和导入另用操作角色。在 Linux 或 Windows CMD 的 `.env` 文件中设置
-`SENTINELFLOW_API_ACCOUNTS_PATH` 和 `SENTINELFLOW_APP_DATABASE_URL`，
-并配置账户文件对容器运行用户可读。启动命令在两种终端相同。
+创建两个独立的 PostgreSQL 登录角色，例如 `sf_api` 与 `sf_review`。用迁移角色
+升级后，对同一个库执行授权脚本。普通 API 登录可读取核实记录和写审计。评测登录
+负责追加核实、复核和证据审计记录。
+
+```bash
+psql -v api_role=sf_api -v review_role=sf_review -f scripts/configure_investigation_role.sql
+```
+
+在 `.env` 设置 `SENTINELFLOW_API_ACCOUNTS_PATH` 和 `SENTINELFLOW_APP_DATABASE_URL`，
+并配置账户文件对容器运行用户可读。要启用评测写入，将
+`SENTINELFLOW_REVIEW_DATABASE_URL` 指向使用 `sf_review` 登录的同一数据库和 schema。
+留空时工作台允许查看已有评测记录。
 
 ```text
 docker compose -f compose.yaml -f compose.controlled.yaml up --build --wait
@@ -360,7 +368,7 @@ docker compose -f compose.yaml -f compose.controlled.yaml up --build --wait
 
 ### 核实阻断结案缺口
 
-打开案件，在「关键事实」「来源覆盖」「独立佐证」或缺口旁点「核实」。分析员提交支持、反驳或证据不足的结论，写明依据或补证计划，并引用本案已校验的证据。合规复核员在同一页面接受记录或退回补证。系统在每个调查运行上保存操作人、时间、原始提交和复核决定，可通过 `GET /api/v1/reviews/{snapshot_id}?run_id={run_id}` 查询历史运行。人工评价与冻结快照的系统结论均可查看。
+打开案件，在「关键事实」「来源覆盖」「独立佐证」或缺口旁点「核实」。分析员或案件管理员提交支持、反驳或证据不足的结论，写明依据或补证计划，并引用本案已校验的证据。使用另一案件管理员或合规复核员账户在同一页面接受记录或退回补证。系统在每个调查运行上保存操作人、时间、原始提交和复核决定，可通过 `GET /api/v1/reviews/{snapshot_id}?run_id={run_id}` 查询历史运行。人工评价与冻结快照的系统结论均可查看。
 
 - **SMTP 接收记录**：用 Message-ID、收件人、时间窗和（如有）队列 ID 查找邮件服务器实际接收记录。演练样例只有模拟投递记录时，该缺口继续生效。若演练来源确实采集到了 `smtp.accepted` 事件，可使用 `ingest-psl` 导入对应的原始演练记录。真实网关日志需要接入其源适配器，保留原始证据及 Message-ID、收件人和接收时间。
 - **跨来源关联**：引用来自至少两类来源的本案事件，说明它们共享的标识、时序和排除其他解释的依据。仅观察到时间相邻时，登记为证据不足。
