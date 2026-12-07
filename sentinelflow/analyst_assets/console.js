@@ -217,9 +217,11 @@ const SWIMLANES = [
   { key: "network", label: "L4 网络与传感器", y: 342 },
 ];
 
-function classifyLayer(entityType) {
+function classifyLayer(entityType, scope) {
   const t = String(entityType || "").toLowerCase();
+  const src = String(scope?.source_type || "").toLowerCase();
   if (["message", "email", "url", "domain", "attachment"].includes(t)) return "email";
+  if (t === "observer" && (src.includes("mail") || src === "psl")) return "email";
   if (["user", "recipient", "account", "principal"].includes(t)) return "identity";
   if (["host", "process", "file", "registry", "service", "observer"].includes(t)) return "endpoint";
   return "network";
@@ -237,7 +239,7 @@ function buildGraphModel(graphData, timelineItems) {
   const stepOf = new Map();
   rawNodes.forEach((n, idx) => {
     const id = n.entity_id || n.id || `n-${idx}`;
-    const layer = classifyLayer(n.entity_type || n.type);
+    const layer = classifyLayer(n.entity_type || n.type, n.scope);
     const ranks = (n.event_ids || []).map((eid) => eventRank.get(eid)).filter((r) => r !== undefined);
     const baseRank = ranks.length ? Math.min(...ranks) : 1000 + idx;
     nodeMap.set(id, {
@@ -598,8 +600,12 @@ async function openCase(id) {
     }
 
     const gapText = (decision.blocking_gaps || []).join(" · ");
-    get("gaps").textContent = gapText ? `阻断结案缺口：${gapText}` : "";
-    get("gaps").hidden = !gapText;
+    const recText = (decision.recommended_evidence || []).join("；");
+    const gapSummary = gapText
+      ? `阻断结案缺口：${gapText}${recText ? ` ｜ 建议补充：${recText}` : ""}`
+      : "";
+    get("gaps").textContent = gapSummary;
+    get("gaps").hidden = !gapSummary;
 
     const labels = {
       endpoint_compromise: "端点失陷",
