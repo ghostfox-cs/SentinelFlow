@@ -363,37 +363,87 @@ function renderSwimlane() {
     svg.append(lbl);
   }
 
-  // Edges (strictly chronological from.step < to.step, smooth growth along replayStep)
+  // Group parallel edges between the same (from, to) pair so they fan out cleanly with zero overlap!
+  const pairGroups = new Map();
+  for (const e of edges) {
+    const k = `${e.from}->${e.to}`;
+    if (!pairGroups.has(k)) pairGroups.set(k, []);
+    pairGroups.get(k).push(e);
+  }
+
+  // Edges (strictly chronological from.step < to.step, progressive draw-in + continuous flow pulse!)
+  let edgeIdx = 0;
   for (const e of edges) {
     const a = byId.get(e.from);
     const b = byId.get(e.to);
     const prog = Math.max(0, Math.min(1, (replayStep - a.step) / Math.max(0.25, b.step - a.step)));
     if (prog <= 0.01) continue;
+
+    const group = pairGroups.get(`${e.from}->${e.to}`) || [e];
+    const gIdx = group.indexOf(e);
+    const spread = gIdx - (group.length - 1) / 2;
+    const anchorOff = spread * 14;
+    const bowOff = spread * 26;
+
     const x1 = a.x + 68;
-    const y1 = a.y;
+    const y1 = a.y + anchorOff;
     const x2 = b.x - 68;
-    const y2 = b.y;
+    const y2 = b.y + anchorOff;
     const cx = (x1 + x2) / 2;
+    const cy1 = y1 + bowOff;
+    const cy2 = y2 + bowOff;
     const color = e.derived ? "#E05A47" : "#6384B8";
-    const pathD = `M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`;
-    const pEl = svgEl("path", {
+    const pathD = `M ${x1} ${y1} C ${cx} ${cy1}, ${cx} ${cy2}, ${x2} ${y2}`;
+
+    const pathAttrs = {
       d: pathD,
       fill: "none",
       stroke: color,
-      "stroke-width": e.derived ? 2 : 1.5,
-      "stroke-dasharray": e.derived ? "5 4" : "none",
+      "stroke-width": e.derived ? 2 : 1.55,
       "stroke-opacity": (0.35 + prog * 0.6).toFixed(2),
-      "marker-end": `url(#${e.derived ? "arr-fox" : "arr-indigo"})`,
-    });
-    svg.append(pEl);
+      "marker-end": prog > 0.88 ? `url(#${e.derived ? "arr-fox" : "arr-indigo"})` : "none",
+    };
+    if (e.derived && prog >= 0.98) {
+      pathAttrs["stroke-dasharray"] = "6 4";
+    } else {
+      pathAttrs.pathLength = "100";
+      pathAttrs["stroke-dasharray"] = "100";
+      pathAttrs["stroke-dashoffset"] = ((1 - prog) * 100).toFixed(1);
+    }
+    svg.append(svgEl("path", pathAttrs));
+
+    // Continuous glowing flow pulse particle along completed arrows
+    if (prog > 0.92) {
+      const pulse = svgEl("circle", { r: 2.7, fill: color, opacity: "0.92" });
+      const anim = svgEl("animateMotion", {
+        dur: `${(1.85 + (edgeIdx % 3) * 0.35).toFixed(2)}s`,
+        repeatCount: "indefinite",
+        path: pathD,
+      });
+      pulse.append(anim);
+      svg.append(pulse);
+    }
 
     if (prog > 0.65) {
       const midX = (x1 + x2) / 2;
-      const midY = (y1 + y2) / 2 - 6;
-      const txt = svgEl("text", { x: midX, y: midY, "text-anchor": "middle", fill: "var(--muted)", "font-size": 9.5, "font-family": "var(--code)" });
+      // Cubic Bezier midpoint at t=0.5: (y1 + 3*cy1 + 3*cy2 + y2) / 8
+      const curveMidY = (y1 + 3 * cy1 + 3 * cy2 + y2) / 8;
+      const labelY = curveMidY + (spread > 0 ? 13 : -7);
+      const pillW = Math.max(46, e.label.length * 6.2 + 12);
+      svg.append(svgEl("rect", {
+        x: midX - pillW / 2,
+        y: labelY - 10,
+        width: pillW,
+        height: 14,
+        rx: 4,
+        fill: "var(--bg)",
+        "fill-opacity": "0.92",
+      }));
+      const txt = svgEl("text", { x: midX, y: labelY, "text-anchor": "middle", fill: "var(--muted)", "font-size": 9.5, "font-family": "var(--code)" });
       txt.textContent = e.label;
       svg.append(txt);
     }
+    edgeIdx++;
   }
 
   // Nodes
