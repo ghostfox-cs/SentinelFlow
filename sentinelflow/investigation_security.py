@@ -20,6 +20,7 @@ from starlette.responses import JSONResponse
 from sentinelflow.models import InvestigationAudit
 
 CASES_PATH = "/api/v1/cases"
+REVIEWS_PATH = "/api/v1/reviews"
 RESPONSE_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 UUID_PATTERN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 EVIDENCE_PATTERN = rf"(?:{UUID_PATTERN}:[1-9][0-9]{{0,9}}|scenario:sha256:[0-9a-f]{{64}})"
@@ -28,6 +29,11 @@ TOKEN = re.compile(r"([A-Za-z0-9_-]{1,64})\.([A-Za-z0-9_-]{43,128})")
 DUMMY_SALT = b"\x00" * 16
 DUMMY_DIGEST = "0" * 64
 ACTIONS = {"investigation:read", "evidence:raw"}
+ROLE_ACTIONS = {
+    "viewer": frozenset({"investigation:read"}),
+    "analyst": frozenset({"investigation:read", "review:submit"}),
+    "compliance_reviewer": frozenset({"investigation:read", "review:decide"}),
+}
 MAX_ADDRESS_BUCKETS = 4096
 
 
@@ -38,6 +44,7 @@ class Principal:
     case_ids: frozenset[str]
     snapshot_ids: frozenset[UUID]
     all_cases: bool
+    role: str = "viewer"
 
     def allows(self, snapshot_id, case_id):
         return self.all_cases or snapshot_id in self.snapshot_ids or case_id in self.case_ids
@@ -62,10 +69,13 @@ def _list_of_strings(value):
 
 
 def _account(name, data):
-    if not ACCOUNT.fullmatch(name) or not isinstance(data, dict) or set(data) != {
-        "actions", "case_ids", "snapshot_ids", "all_cases", "verifiers",
-    }:
+    required = {"actions", "case_ids", "snapshot_ids", "all_cases", "verifiers"}
+    if (not ACCOUNT.fullmatch(name) or not isinstance(data, dict)
+            or set(data) - {"role"} != required):
         raise ValueError("invalid account fields")
+    role = data.get("role", "viewer")
+    if not isinstance(role, str) or role not in ROLE_ACTIONS:
+        raise ValueError("invalid account role")
     actions = _list_of_strings(data["actions"])
     allowed_cases = _list_of_strings(data["case_ids"])
     snapshot_ids = frozenset(UUID(item) for item in _list_of_strings(data["snapshot_ids"]))
@@ -83,7 +93,7 @@ def _account(name, data):
                 or not re.fullmatch(r"[a-f0-9]{64}", verifier["sha256"])):
             raise ValueError("invalid verifier")
         verifiers.append((bytes.fromhex(verifier["salt"]), verifier["sha256"]))
-    return Account(Principal(name, actions, allowed_cases, snapshot_ids, all_cases), tuple(verifiers))
+    return Account(Principal(name, actions | ROLE_ACTIONS[role], allowed_cases, snapshot_ids, all_cases, role), tuple(verifiers))
 
 
 def _reject_duplicate_keys(items):
@@ -143,10 +153,14 @@ def _error(status, detail, request_id, **headers):
                         headers={**RESPONSE_HEADERS, "X-Request-ID": str(request_id), **headers})
 
 
-def _target(path):
+def _target(path, prefix):
+    suffix = path.removeprefix(prefix).lower().rstrip("/")
+    if prefix == REVIEWS_PATH:
+        review = re.fullmatch(rf"/({UUID_PATTERN})(?:/{UUID_PATTERN}/decision)?", suffix)
+        return (UUID(review[1]), None) if review else (None, None)
     match = re.fullmatch(
         rf"/({UUID_PATTERN})(?:/evidence/({EVIDENCE_PATTERN})(?:/raw)?|/timeline|/graph|/hypotheses|/claims|/sufficiency|/package|/analysis|/report)?",
-        path.removeprefix(CASES_PATH).lower().rstrip("/"),
+        suffix,
     )
     return (UUID(match[1]), match[2]) if match else (None, None)
 
@@ -182,13 +196,16 @@ class InvestigationSecurity:
 
     async def middleware(self, request, call_next):
         path = request.url.path
-        if path != CASES_PATH and not path.startswith(f"{CASES_PATH}/"):
+        prefix = next((root for root in (CASES_PATH, REVIEWS_PATH) if path == root or path.startswith(f"{root}/")), None)
+        if prefix is None:
             return await call_next(request)
         request_id = uuid4()
         request.state.investigation_request_id = str(request_id)
         principal = None
-        raw = path.rstrip("/").endswith("/raw")
+        raw = prefix == CASES_PATH and path.rstrip("/").endswith("/raw")
         action = "evidence:raw" if raw else "investigation:read"
+        if prefix == REVIEWS_PATH and request.method == "POST":
+            action = "review:decide" if path.rstrip("/").endswith("/decision") else "review:submit"
         denial = None
         if self.accounts is not None:
             principal = self._principal(request)
@@ -214,11 +231,11 @@ class InvestigationSecurity:
         response.headers["X-Request-ID"] = str(request_id)
 
         if self.accounts is not None:
-            snapshot_id, ref = _target(path)
+            snapshot_id, ref = _target(path, prefix)
             result = getattr(request.state, "investigation_reason", None)
             if result is None:
                 result = {
-                    200: "allowed", 401: "authentication_failed", 403: "forbidden", 404: "not_found",
+                    200: "allowed", 201: "allowed", 401: "authentication_failed", 403: "forbidden", 404: "not_found",
                     409: "integrity_unavailable", 422: "invalid_request", 429: "rate_limited",
                     503: "storage_unavailable",
                 }.get(response.status_code, "http_result")

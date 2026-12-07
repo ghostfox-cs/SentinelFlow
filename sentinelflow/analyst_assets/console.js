@@ -3,6 +3,7 @@
 const get = (id) => document.getElementById(id);
 const api = "/api/v1/cases";
 const intakeApi = "/api/v1/intake";
+const reviewApi = "/api/v1/reviews";
 const pageSize = 20;
 const ids = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const refs = /^(?:[0-9a-f-]+:[1-9][0-9]*|scenario:sha256:[0-9a-f]{64})$/;
@@ -21,6 +22,7 @@ const gapLabels = {
 };
 const recommendationLabels = {
   "collect SMTP acceptance for the scoped message and recipient": "查找该邮件和收件人的邮件服务器接收记录",
+  "verify causal linkage between temporally adjacent cross-source events": "用关联标识和独立日志验证跨来源事件的因果关系",
   "collect an additional telemetry source tied to the same scoped activity": "补充同一活动的独立日志来源",
 };
 
@@ -96,6 +98,13 @@ async function request(path, payload) {
       exercise_evidence_incomplete: "演练数据未通过核验，请选择其他来源或生成新的演练数据。",
       submission_conflict: "提交编号已被使用，请重新打开案件表单。",
       intake_read_only: "当前工作台为只读模式。",
+      "This finding requires verified evidence": "该核实结果需要引用已核验的证据。",
+      "A scoped SMTP acceptance record is required": "需要本案邮件与收件人的真实 SMTP 接收记录。",
+      "Causal review requires records from two different sources": "因果核实须引用两个不同来源的本案证据。",
+      "Review evidence failed integrity verification": "引用的证据未通过完整性校验。",
+      "Review decision already recorded": "该记录已经有复核决定，请刷新。",
+      "A different account must review this submission": "请由其他账户进行独立复核。",
+      "Review submission ID conflict": "提交编号已使用。请关闭表单后重新核实。",
     }[body.detail];
     const error = new Error(detail || messages[response.status] || `请求失败（HTTP ${response.status}）。`);
     error.status = response.status;
@@ -119,15 +128,17 @@ function showError(error) {
     get("empty").hidden = false;
     get("more-cases").hidden = true;
     get("authentication").hidden = false;
+    get("switch-account").hidden = true;
   }
   notice(error.message);
 }
 
-function addFact(dl, label, value, passState = null) {
+function addFact(dl, label, value, passState = null, target = "") {
   const item = element("div", "", "fact-item");
   const dd = element("dd", value);
   if (passState !== null) dd.dataset.pass = String(passState);
   item.append(element("dt", label), dd);
+  if (target) dd.append(reviewButton("核实", () => focusReview(target)));
   dl.append(item);
 }
 
@@ -239,10 +250,10 @@ async function loadEvidence(ref) {
 
 // --- 2D 4-Layer Swimlane Graph Builder (Bound to Real /graph + /timeline Data) ---
 const SWIMLANES = [
-  { key: "email", label: "L1 邮件", y: 54 },
-  { key: "identity", label: "L2 身份", y: 150 },
-  { key: "endpoint", label: "L3 终端", y: 246 },
-  { key: "network", label: "L4 网络与传感器", y: 342 },
+  { key: "email", label: "L1 邮件" },
+  { key: "identity", label: "L2 身份" },
+  { key: "endpoint", label: "L3 终端" },
+  { key: "network", label: "L4 网络与传感器" },
 ];
 
 function classifyLayer(entityType, scope) {
@@ -264,7 +275,6 @@ function buildGraphModel(graphData, timelineItems) {
   });
 
   const nodeMap = new Map();
-  const stepOf = new Map();
   rawNodes.forEach((n, idx) => {
     const id = n.entity_id || n.id || `n-${idx}`;
     const layer = classifyLayer(n.entity_type || n.type, n.scope);
@@ -277,7 +287,7 @@ function buildGraphModel(graphData, timelineItems) {
       label: n.display_name || n.native_id || id.slice(0, 14),
       sub: n.entity_type || "entity",
       baseRank,
-      refs: new Set(),
+      refs: new Set(n.evidence_refs || []),
       tone: ["process", "message", "alert"].includes(String(n.entity_type || "").toLowerCase()) ? "fox" : "indigo",
     });
   });
@@ -299,48 +309,40 @@ function buildGraphModel(graphData, timelineItems) {
     });
   }
 
-  // Assign chronological steps 1..K, enforcing from.step < to.step where acyclic
-  const sorted = [...nodeMap.values()].sort((a, b) => a.baseRank - b.baseRank);
-  sorted.forEach((n, idx) => { stepOf.set(n.id, idx + 1); });
-  for (let pass = 0; pass < 3; pass++) {
-    for (const e of edges) {
-      if (stepOf.get(e.to) <= stepOf.get(e.from)) {
-        stepOf.set(e.to, stepOf.get(e.from) + 1);
-      }
-    }
+  const sorted = [...nodeMap.values()].sort((a, b) => a.baseRank - b.baseRank || a.id.localeCompare(b.id));
+  const connections = groupConnections(edges);
+  const laneOrder = new Map(SWIMLANES.map((lane, index) => [lane.key, index]));
+  const slotById = new Map(sorted.map((node, index) => [node.id, index + 1]));
+  const intervals = connections.flatMap((connection) => {
+    const from = slotById.get(connection.from);
+    const to = slotById.get(connection.to);
+    return to === from + 1 ? [] : [{
+      connection, left: Math.min(from, to), right: Math.max(from, to),
+    }];
+  }).sort((a, b) => a.left - b.left || a.right - b.right);
+  const channels = [];
+  for (const { connection, left, right } of intervals) {
+    let channel = channels.findIndex((end) => end < left);
+    if (channel < 0) channel = channels.length;
+    channels[channel] = right;
+    connection.track = 16 + channel * 13;
   }
-  const uniqueSteps = [...new Set(stepOf.values())].sort((a, b) => a - b);
-  const compact = new Map(uniqueSteps.map((val, i) => [val, i + 1]));
-  const maxStep = Math.max(1, uniqueSteps.length);
-
-  const layerY = Object.fromEntries(SWIMLANES.map((l) => [l.key, l.y]));
-  const slotCount = new Map();
-  const nodes = sorted.map((n) => {
-    const step = compact.get(stepOf.get(n.id)) || 1;
-    const colFrac = maxStep === 1 ? 0.5 : (step - 1) / (maxStep - 1);
-    const key = `${n.layer}:${step}`;
-    const offsetIdx = slotCount.get(key) || 0;
-    slotCount.set(key, offsetIdx + 1);
-    const x = 185 + colFrac * 635 + offsetIdx * 24;
-    const y = (layerY[n.layer] || 246) + (offsetIdx % 2 === 1 ? 26 : 0);
-    const refList = [...n.refs];
-    return {
-      ...n,
-      step,
-      x,
-      y,
-      primaryRef: refList[0] || "",
-    };
-  });
-
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const validEdges = edges.filter((e) => {
-    const a = byId.get(e.from);
-    const b = byId.get(e.to);
-    return a && b && a.step < b.step;
-  });
-
-  return { nodes, edges: validEdges, byId, maxStep };
+  const laneTop = 69 + channels.length * 13;
+  const nodes = sorted.map((node, index) => ({
+    ...node, step: index + 1, x: 265 + index * COLUMN_WIDTH,
+    y: laneTop + laneOrder.get(node.layer) * 96, primaryRef: [...node.refs][0] || "",
+  }));
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const ports = new Map(nodes.map((node) => [node.id, { out: [], incoming: [] }]));
+  for (const connection of connections) {
+    ports.get(connection.from).out.push(connection);
+    ports.get(connection.to).incoming.push(connection);
+  }
+  return {
+    nodes, connections, byId, ports, laneTop, edgeCount: edges.length,
+    maxStep: Math.max(1, nodes.length), width: Math.max(620, 220 + nodes.length * COLUMN_WIDTH),
+    height: laneTop + 340,
+  };
 }
 
 function stopReplay() {
@@ -350,185 +352,295 @@ function stopReplay() {
   }
 }
 
+const NODE_WIDTH = 168;
+const NODE_HEIGHT = 52;
+const COLUMN_WIDTH = 250;
+let mapViewport = null;
+let mapDrag = null;
+let selectedConnection = "";
+
+function groupConnections(edges) {
+  const groups = new Map();
+  for (const edge of edges) {
+    const key = JSON.stringify([edge.from, edge.to]);
+    if (!groups.has(key)) groups.set(key, { key, from: edge.from, to: edge.to, edges: [] });
+    groups.get(key).edges.push(edge);
+  }
+  return [...groups.values()];
+}
+
+function sizeMap() {
+  const rect = get("swimlane-svg-wrap").getBoundingClientRect();
+  return Math.max(rect.width, 1) / Math.max(rect.height, 1);
+}
+
+function setMap(width, centerX, centerY) {
+  const model = currentGraphModel;
+  if (!model?.nodes.length) return;
+  const maxWidth = Math.max(model.width, model.height * sizeMap());
+  width = Math.max(Math.min(width, maxWidth), Math.min(maxWidth, 280));
+  const height = width / sizeMap();
+  const bound = (center, span, available) => (
+    span >= available ? (available - span) / 2 : Math.min(available - span, Math.max(0, center - span / 2))
+  );
+  mapViewport = { x: bound(centerX, width, model.width), y: bound(centerY, height, model.height), width, height };
+  get("graph-canvas")?.setAttribute("viewBox", Object.values(mapViewport).join(" "));
+  const region = get("graph-viewport");
+  if (region) {
+    for (const [key, value] of Object.entries(mapViewport)) region.setAttribute(key, value);
+  }
+}
+
+function fitMap() {
+  if (!currentGraphModel?.nodes.length) return;
+  const { width, height } = currentGraphModel;
+  setMap(Math.max(width, height * sizeMap()), width / 2, height / 2);
+}
+
+function zoomMap(factor, anchor = null) {
+  if (!mapViewport) return;
+  const { x, y, width, height } = mapViewport;
+  const point = anchor || { x: x + width / 2, y: y + height / 2 };
+  const newWidth = Math.max(280, Math.min(width * factor, Math.max(currentGraphModel.width, currentGraphModel.height * sizeMap())));
+  const ratio = newWidth / width;
+  setMap(newWidth, point.x + (x + width / 2 - point.x) * ratio, point.y + (y + height / 2 - point.y) * ratio);
+}
+
+function mapPoint(svg, event) {
+  const point = svg.createSVGPoint();
+  point.x = event.clientX;
+  point.y = event.clientY;
+  return point.matrixTransform(svg.getScreenCTM().inverse());
+}
+
+function renderMapSelection(title, evidenceRefs) {
+  const box = get("graph-selection");
+  const items = [...new Set(evidenceRefs)].map(reference);
+  box.replaceChildren(element("strong", title), element("span", items.length ? "相关证据" : "暂无直接证据引用", "muted"));
+  box.append(...items);
+  box.hidden = false;
+}
+
+function chooseMapNode(node, locate = false) {
+  selectedNodeId = node.id;
+  selectedConnection = "";
+  get("graph-locate").value = node.id;
+  if (locate) {
+    stopReplay();
+    replayStep = Math.max(replayStep, node.step);
+    setMap(Math.min(mapViewport?.width || 780, 780), node.x, node.y);
+  }
+  renderMapSelection(node.label, node.refs);
+  renderSwimlane();
+  if (node.primaryRef && refs.test(node.primaryRef)) loadEvidence(node.primaryRef);
+}
+
+function actOnGraphItem(item, action) {
+  item.dataset.graphItem = "";
+  item.addEventListener("click", action);
+  item.addEventListener("keydown", (event) => {
+    if (!["Enter", " "].includes(event.key)) return;
+    event.preventDefault();
+    action();
+  });
+}
+
+function renderMapOverview(model) {
+  const overview = get("graph-overview");
+  const map = svgEl("svg", {
+    viewBox: `0 0 ${model.width} ${model.height}`, "aria-label": "图谱小地图",
+  });
+  for (const node of model.nodes) {
+    map.append(svgEl("rect", {
+      x: node.x - NODE_WIDTH / 2, y: node.y - NODE_HEIGHT / 2,
+      width: NODE_WIDTH, height: NODE_HEIGHT, rx: 8, class: "map-overview-node",
+    }));
+  }
+  map.append(svgEl("rect", { id: "graph-viewport", ...mapViewport, class: "map-viewport" }));
+  map.addEventListener("click", (event) => {
+    const point = mapPoint(map, event);
+    setMap(mapViewport.width, point.x, point.y);
+  });
+  overview.replaceChildren(map);
+}
+
+function connectionPath(model, connection) {
+  const a = model.byId.get(connection.from);
+  const b = model.byId.get(connection.to);
+  const forward = a.step <= b.step;
+  const out = model.ports.get(a.id).out;
+  const incoming = model.ports.get(b.id).incoming;
+  const port = (list) => NODE_HEIGHT * 0.64 * ((list.indexOf(connection) + 1) / (list.length + 1) - 0.5);
+  const y1 = a.y + port(out);
+  const y2 = b.y + port(incoming);
+  const x1 = a.x + NODE_WIDTH / 2;
+  const x2 = b.x - NODE_WIDTH / 2;
+  const fromTrack = x1 + 14 + 26 * ((out.indexOf(connection) + 1) / (out.length + 1));
+  const toTrack = x2 - 14 - 26 * ((incoming.indexOf(connection) + 1) / (incoming.length + 1));
+  if (forward && b.step === a.step + 1) {
+    return `M ${x1} ${y1} H ${(fromTrack + toTrack) / 2} V ${y2} H ${x2}`;
+  }
+  return `M ${x1} ${y1} H ${fromTrack} V ${connection.track} H ${toTrack} V ${y2} H ${x2}`;
+}
+
 function renderSwimlane() {
   const wrap = get("swimlane-svg-wrap");
   const scrubber = get("swimlane-scrubber");
   const slider = get("seq-slider");
-  const playBtn = get("btn-play-seq");
-  const label = get("seq-label");
-
-  if (!currentGraphModel || !currentGraphModel.nodes.length) {
-    wrap.replaceChildren(element("p", "当前快照暂无可绘制的图谱节点。", "muted small-text"));
+  const model = currentGraphModel;
+  const empty = !model?.nodes.length;
+  get("graph-tools").hidden = get("graph-overview").hidden = empty;
+  if (empty) {
+    wrap.replaceChildren(element("p", "当前快照暂无图谱节点。", "muted small-text"));
     scrubber.hidden = true;
     return;
   }
 
-  const { nodes, edges, byId, maxStep } = currentGraphModel;
+  const { nodes, connections, maxStep, width, height, laneTop } = model;
+  if (!mapViewport) {
+    const initialWidth = Math.min(width, Math.max(900, height * sizeMap()));
+    setMap(initialWidth, initialWidth / 2, height / 2);
+    get("graph-locate").replaceChildren(new Option("选择节点", ""),
+      ...nodes.map((node) => new Option(`T${node.step} · ${node.label} · ${node.sub}`, node.id)));
+  }
   scrubber.hidden = maxStep <= 1;
   slider.max = String(maxStep);
   if (document.activeElement !== slider) slider.value = replayStep.toFixed(2);
-  const stepInt = Math.max(1, Math.min(maxStep, Math.ceil(replayStep)));
-  label.textContent = `T${stepInt} / T${maxStep} · ${nodes.length} 节点 · ${edges.length} 边`;
-  playBtn.textContent = replayTimer ? "⏸ 暂停" : "▶ 播放攻击时序";
+  get("seq-label").textContent = `T${Math.floor(replayStep)} / T${maxStep} · ${nodes.length} 节点 · ${model.edgeCount} 边`;
+  get("btn-play-seq").textContent = replayTimer ? "⏸ 暂停" : "▶ 播放事件时序";
 
-  const svg = svgEl("svg", { viewBox: "0 0 920 404", class: "swimlane-svg", role: "img", "aria-label": "2D 四层攻击泳道图谱" });
+  const svg = svgEl("svg", {
+    id: "graph-canvas", viewBox: Object.values(mapViewport).join(" "), class: "swimlane-svg",
+    role: "group", "aria-label": "四层交互事件图谱",
+  });
   const defs = svgEl("defs");
-  const mkArrow = (id, color) => {
-    const m = svgEl("marker", { id, viewBox: "0 0 10 10", refX: "8.5", refY: "5", markerWidth: "6.5", markerHeight: "6.5", orient: "auto" });
-    m.append(svgEl("path", { d: "M 0 1.2 L 9.2 5 L 0 8.8 z", fill: color }));
-    return m;
-  };
-  defs.append(mkArrow("arr-fox", "#E05A47"), mkArrow("arr-indigo", "#6384B8"));
+  for (const [id, color] of [["map-observed", "#6384B8"], ["map-derived", "#E05A47"], ["map-active", "#D88B44"]]) {
+    const marker = svgEl("marker", { id, viewBox: "0 0 8 8", refX: 8, refY: 4, markerWidth: 7,
+      markerHeight: 7, markerUnits: "userSpaceOnUse", orient: "auto" });
+    marker.append(svgEl("path", { d: "M 0 0 L 8 4 L 0 8 Z", fill: color }));
+    defs.append(marker);
+  }
   svg.append(defs);
-
-  // 4 horizontal swimlane bands
-  for (const lane of SWIMLANES) {
-    svg.append(svgEl("rect", { x: 8, y: lane.y - 36, width: 904, height: 74, rx: 10, fill: "var(--surface)", stroke: "var(--border)", "stroke-width": 1 }));
-    svg.append(svgEl("line", { x1: 122, y1: lane.y - 36, x2: 122, y2: lane.y + 38, stroke: "var(--border)", "stroke-dasharray": "3 3" }));
-    const lbl = svgEl("text", { x: 22, y: lane.y + 4, fill: "var(--muted)", "font-size": 11.5, "font-weight": 600 });
-    lbl.textContent = lane.label;
-    svg.append(lbl);
+  for (const [index, lane] of SWIMLANES.entries()) {
+    const y = laneTop + index * 96;
+    svg.append(svgEl("rect", { x: 6, y: y - 42, width: width - 12, height: 84, rx: 8, class: "map-lane" }));
+    const name = svgEl("text", { x: 20, y: y + 4, class: "map-lane-label" });
+    name.textContent = lane.label;
+    svg.append(name);
   }
 
-  // Group parallel edges between the same (from, to) pair so they fan out cleanly with zero overlap!
-  const pairGroups = new Map();
-  for (const e of edges) {
-    const k = `${e.from}->${e.to}`;
-    if (!pairGroups.has(k)) pairGroups.set(k, []);
-    pairGroups.get(k).push(e);
-  }
-
-  // Edges (strictly chronological from.step < to.step, progressive draw-in + continuous flow pulse!)
-  let edgeIdx = 0;
-  for (const e of edges) {
-    const a = byId.get(e.from);
-    const b = byId.get(e.to);
-    const prog = Math.max(0, Math.min(1, (replayStep - a.step) / Math.max(0.25, b.step - a.step)));
-    if (prog <= 0.01) continue;
-
-    const group = pairGroups.get(`${e.from}->${e.to}`) || [e];
-    const gIdx = group.indexOf(e);
-    const spread = gIdx - (group.length - 1) / 2;
-    const anchorOff = spread * 14;
-    const bowOff = spread * 26;
-
-    const x1 = a.x + 68;
-    const y1 = a.y + anchorOff;
-    const x2 = b.x - 68;
-    const y2 = b.y + anchorOff;
-    const cx = (x1 + x2) / 2;
-    const cy1 = y1 + bowOff;
-    const cy2 = y2 + bowOff;
-    const color = e.derived ? "#E05A47" : "#6384B8";
-    const pathD = `M ${x1} ${y1} C ${cx} ${cy1}, ${cx} ${cy2}, ${x2} ${y2}`;
-
-    const pathAttrs = {
-      d: pathD,
-      fill: "none",
-      stroke: color,
-      "stroke-width": e.derived ? 2 : 1.55,
-      "stroke-opacity": (0.35 + prog * 0.6).toFixed(2),
-      "marker-end": prog > 0.88 ? `url(#${e.derived ? "arr-fox" : "arr-indigo"})` : "none",
-    };
-    if (e.derived && prog >= 0.98) {
-      pathAttrs["stroke-dasharray"] = "6 4";
-    } else {
-      pathAttrs.pathLength = "100";
-      pathAttrs["stroke-dasharray"] = "100";
-      pathAttrs["stroke-dashoffset"] = ((1 - prog) * 100).toFixed(1);
-    }
-    svg.append(svgEl("path", pathAttrs));
-
-    // Continuous glowing flow pulse particle along completed arrows
-    if (prog > 0.92) {
-      const pulse = svgEl("circle", { r: 2.7, fill: color, opacity: "0.92" });
-      const anim = svgEl("animateMotion", {
-        dur: `${(1.85 + (edgeIdx % 3) * 0.35).toFixed(2)}s`,
-        repeatCount: "indefinite",
-        path: pathD,
-      });
-      pulse.append(anim);
-      svg.append(pulse);
-    }
-
-    if (prog > 0.65) {
-      const midX = (x1 + x2) / 2;
-      // Cubic Bezier midpoint at t=0.5: (y1 + 3*cy1 + 3*cy2 + y2) / 8
-      const curveMidY = (y1 + 3 * cy1 + 3 * cy2 + y2) / 8;
-      const labelY = curveMidY + (spread > 0 ? 13 : -7);
-      const pillW = Math.max(46, e.label.length * 6.2 + 12);
-      svg.append(svgEl("rect", {
-        x: midX - pillW / 2,
-        y: labelY - 10,
-        width: pillW,
-        height: 14,
-        rx: 4,
-        fill: "var(--bg)",
-        "fill-opacity": "0.92",
-      }));
-      const txt = svgEl("text", { x: midX, y: labelY, "text-anchor": "middle", fill: "var(--muted)", "font-size": 9.5, "font-family": "var(--code)" });
-      txt.textContent = e.label;
-      svg.append(txt);
-    }
-    edgeIdx++;
-  }
-
-  // Nodes
-  for (const n of nodes) {
-    const vis = Math.max(0, Math.min(1, (replayStep - (n.step - 0.85)) / 0.45));
-    if (vis <= 0.02) continue;
-    const isSel = n.id === selectedNodeId;
-    const stroke = n.tone === "fox" ? "#E05A47" : "#6384B8";
-    const g = svgEl("g", {
-      class: isSel ? "graph-node node-selected" : "graph-node",
-      opacity: vis.toFixed(2),
-      tabindex: "0",
-      role: "button",
-      "aria-label": `${n.label} (${n.sub})`,
+  const visibleConnections = connections.filter(({ from, to }) => (
+    Math.max(model.byId.get(from).step, model.byId.get(to).step) <= Math.floor(replayStep)
+  ));
+  for (const connection of visibleConnections) {
+    const selected = selectedConnection === connection.key;
+    const related = selectedNodeId === connection.from || selectedNodeId === connection.to;
+    const dimmed = (selectedConnection || selectedNodeId) && !selected && !related;
+    const categories = [...new Set(connection.edges.map((edge) => edge.label))];
+    const color = selected || related ? "active" : connection.edges.every((edge) => edge.derived) ? "derived" : "observed";
+    const label = `${model.byId.get(connection.from).label} → ${model.byId.get(connection.to).label} · ${categories.join("、")}`;
+    const group = svgEl("g", {
+      class: `map-link ${dimmed ? "map-link-muted" : ""}`, tabindex: 0, role: "button", "aria-label": label,
     });
-    g.append(svgEl("rect", {
-      class: "node-rect",
-      x: n.x - 68,
-      y: n.y - 22,
-      width: 136,
-      height: 44,
-      rx: 9,
-      fill: "var(--surface)",
-      stroke: isSel ? "#E05A47" : stroke,
-      "stroke-width": isSel ? 2.2 : 1.25,
-    }));
-
-    const stepTag = svgEl("text", { x: n.x - 58, y: n.y - 6, fill: stroke, "font-size": 9.5, "font-weight": 700, "font-family": "var(--code)" });
-    stepTag.textContent = `T${n.step} · ${n.sub}`;
-    g.append(stepTag);
-
-    const title = svgEl("text", { x: n.x - 58, y: n.y + 11, fill: "var(--fg)", "font-size": 11.5, "font-weight": 600 });
-    title.textContent = n.label.length > 16 ? `${n.label.slice(0, 15)}…` : n.label;
-    g.append(title);
-
-    const onPick = () => {
-      selectedNodeId = n.id;
-      renderSwimlane();
-      if (n.primaryRef && refs.test(n.primaryRef)) {
-        loadEvidence(n.primaryRef);
-      } else {
-        get("insp-ref").textContent = n.id.slice(0, 12);
-        get("evidence").textContent = `实体 ${n.label}（${n.sub}）暂无直接关联证据引用。`;
+    const d = connectionPath(model, connection);
+    const title = svgEl("title");
+    title.textContent = label;
+    group.append(title, svgEl("path", { d, class: "map-link-hit" }),
+      svgEl("path", { d, class: `map-line map-line-${color}`, "marker-end": `url(#map-${color})` }));
+    actOnGraphItem(group, () => {
+      selectedNodeId = "";
+      selectedConnection = connection.key;
+      get("graph-locate").value = "";
+      const endpoints = `${model.byId.get(connection.from).label} → ${model.byId.get(connection.to).label}`;
+      const selection = get("graph-selection");
+      selection.replaceChildren(element("strong", endpoints));
+      selection.hidden = false;
+      const relations = element("ul", "", "graph-relations");
+      for (const edge of connection.edges) {
+        const item = element("li");
+        item.append(element("span", `${edge.label} · ${edge.derived ? "推导" : "观测"}`),
+          ...edge.refs.map(reference));
+        if (!edge.refs.length) item.append(element("span", "暂无直接证据引用", "muted"));
+        relations.append(item);
       }
-    };
-    g.addEventListener("click", onPick);
-    g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); onPick(); } });
-    svg.append(g);
+      selection.append(relations);
+      renderSwimlane();
+    });
+    svg.append(group);
   }
 
+  for (const node of nodes) {
+    if (node.step > Math.floor(replayStep)) continue;
+    const selected = node.id === selectedNodeId;
+    const group = svgEl("g", {
+      class: `graph-node ${selected ? "node-selected" : ""}`, tabindex: 0, role: "button",
+      "aria-label": `${node.label} (${node.sub})`,
+    });
+    const title = svgEl("title");
+    title.textContent = node.label;
+    const x = node.x - NODE_WIDTH / 2;
+    const y = node.y - NODE_HEIGHT / 2;
+    const tone = node.tone === "fox" ? "#E05A47" : "#6384B8";
+    const meta = svgEl("text", { x: x + 12, y: y + 18, class: "map-node-meta", fill: tone });
+    meta.textContent = `T${node.step} · ${node.sub}`;
+    const label = svgEl("text", { x: x + 12, y: y + 38, class: "map-node-title" });
+    const characters = [...node.label];
+    label.textContent = characters.length > 18 ? `${characters.slice(0, 17).join("")}…` : node.label;
+    group.append(title, svgEl("rect", {
+      x, y, width: NODE_WIDTH, height: NODE_HEIGHT, rx: 9, class: "node-rect",
+      fill: "var(--surface)", stroke: selected ? "#D88B44" : tone, "stroke-width": selected ? 2.5 : 1.4,
+    }), meta, label);
+    actOnGraphItem(group, () => chooseMapNode(node));
+    svg.append(group);
+  }
   wrap.replaceChildren(svg);
+  renderMapOverview(model);
 }
+
+const graphWrap = get("swimlane-svg-wrap");
+graphWrap.addEventListener("wheel", (event) => {
+  const svg = get("graph-canvas");
+  if (!svg) return;
+  event.preventDefault();
+  zoomMap(event.deltaY < 0 ? 0.87 : 1.15, mapPoint(svg, event));
+}, { passive: false });
+graphWrap.addEventListener("pointerdown", (event) => {
+  if (!mapViewport || event.button !== 0 || event.target.closest("[data-graph-item]")) return;
+  graphWrap.setPointerCapture(event.pointerId);
+  mapDrag = { clientX: event.clientX, clientY: event.clientY, ...mapViewport };
+  graphWrap.classList.add("is-panning");
+});
+graphWrap.addEventListener("pointermove", (event) => {
+  if (!mapDrag) return;
+  const factor = mapDrag.width / graphWrap.clientWidth;
+  setMap(mapDrag.width, mapDrag.x + mapDrag.width / 2 - (event.clientX - mapDrag.clientX) * factor,
+    mapDrag.y + mapDrag.height / 2 - (event.clientY - mapDrag.clientY) * factor);
+});
+graphWrap.addEventListener("lostpointercapture", () => {
+  mapDrag = null;
+  graphWrap.classList.remove("is-panning");
+});
+new ResizeObserver(([entry]) => {
+  if (!mapViewport || !entry.contentRect.width) return;
+  const { x, y, width, height } = mapViewport;
+  setMap(width, x + width / 2, y + height / 2);
+}).observe(graphWrap);
+get("graph-zoom-in").addEventListener("click", () => zoomMap(0.72));
+get("graph-zoom-out").addEventListener("click", () => zoomMap(1.38));
+get("graph-fit").addEventListener("click", fitMap);
+get("graph-locate").addEventListener("change", (event) => {
+  const node = currentGraphModel?.byId.get(event.target.value);
+  if (node) chooseMapNode(node, true);
+});
 
 async function loadTimeline(offset, selectedView = view) {
   const currentRequest = ++timelineRequest;
   const data = await request(`${api}/${snapshot}/timeline?limit=${pageSize}&offset=${offset}`);
   if (selectedView !== view || currentRequest !== timelineRequest) return null;
   timelineOffset = offset;
+  for (const item of data.items) {
+    if (refs.test(item.evidence_ref)) reviewEvidence.set(item.evidence_ref, `${item.event_type} · ${item.source_type} · ${item.evidence_ref}`);
+  }
   const rows = data.items.map((item) => {
     const row = element("tr");
     row.append(
@@ -558,6 +670,7 @@ function switchTab(tab) {
   get("panel-timeline").hidden = tab !== "timeline";
   get("panel-hypotheses").hidden = tab !== "hypotheses";
   get("panel-policy").hidden = tab !== "policy";
+  get("panel-review").hidden = tab !== "review";
 }
 
 function renderPolicyAndPackage(pkg) {
@@ -649,13 +762,186 @@ function renderCaseButtons() {
   ]));
 }
 
+const checkLabels = {
+  key_facts_grounded: "关键事实",
+  source_coverage_complete: "来源覆盖",
+  independent_corroboration: "独立佐证",
+  no_unresolved_conflicts: "无未解决冲突",
+};
+const reviewGuidance = {
+  "check:key_facts_grounded": "按时间线核对相关主张，引用支持或反驳关键事实的记录。",
+  "check:source_coverage_complete": "核对调查窗口及应覆盖的日志来源，列出仍缺失的记录。",
+  "check:independent_corroboration": "核对不同生产源是否独立记录了同一活动，并说明关联键。",
+  "check:no_unresolved_conflicts": "对比相互冲突的原始记录，说明哪些差异已经解释、哪些仍待确认。",
+  "gap:smtp_acceptance_unobserved": "按 Message-ID、收件人和时间窗查邮件服务器或网关日志；必要时用队列 ID 串联 SMTP 会话。须取得服务器已接受该邮件的记录。取得后导入证据并在续接快照重跑调查。",
+  "relation:cross_source_causality": "选取两个不同来源的记录，逐项比对 Message-ID、链接标识、会话 ID、终端或进程标识，并核对时间顺序。仅有时间相邻时，请记录为证据不足。",
+};
+const roleLabels = { viewer: "查看者", analyst: "分析员", compliance_reviewer: "合规复核员" };
+const findingLabels = { supported: "证据支持", contradicted: "证据反驳", insufficient: "证据不足" };
+const reviewDialog = get("review-dialog");
+let reviewInput = null;
+let reviewEvidence = new Map();
+
+function reviewTitle(target) {
+  if (target === "relation:cross_source_causality") return "跨来源事件因果关联";
+  const [kind, key] = target.split(":");
+  return (kind === "check" ? checkLabels[key] : gapLabels[key]) || key;
+}
+
+function reviewButton(text, handler) {
+  const button = element("button", text, "ghost-btn small-btn");
+  button.type = "button";
+  button.addEventListener("click", handler);
+  return button;
+}
+
+function focusReview(target) {
+  switchTab("review");
+  const heading = [...get("review-items").querySelectorAll("[data-review-target]")]
+    .find((item) => item.dataset.reviewTarget === target);
+  heading?.focus();
+  heading?.scrollIntoView({ block: "nearest" });
+}
+
+function openReviewDialog(target, proposal = null) {
+  if (reviewDialog.open) return;
+  reviewInput = { target, proposal, snapshot, runId, id: crypto.randomUUID() };
+  get("review-title").textContent = `${proposal ? "合规复核" : "记录核实结果"} · ${reviewTitle(target)}`;
+  get("review-guidance").textContent = proposal
+    ? `提交人 ${proposal.actor} · ${findingLabels[proposal.finding]} · ${proposal.notes}`
+    : reviewGuidance[target] || "引用与本案件相关的已核验证据，并记录结论依据或待补证项。";
+  const options = proposal ? { accept: "接受核实记录", return: "退回补证" } : findingLabels;
+  get("review-outcome").replaceChildren(new Option("请选择", ""), ...Object.entries(options)
+    .map(([value, label]) => new Option(label, value)));
+  for (const id of ["review-refs", "review-ref-label", "review-evidence-picker"]) get(id).hidden = Boolean(proposal);
+  const picker = get("review-evidence");
+  picker.replaceChildren(new Option("选择本案已有证据", ""), ...[...reviewEvidence]
+    .map(([ref, label]) => new Option(label, ref)));
+  get("review-refs").value = "";
+  get("review-notes").value = "";
+  get("review-feedback").hidden = true;
+  reviewDialog.showModal();
+  get("review-outcome").focus();
+}
+
+function renderReviewItems(data) {
+  const box = get("review-items");
+  const account = get("review-account");
+  account.textContent = data.account ? `${data.account.name} · ${roleLabels[data.account.role]}` : "本地预览";
+  get("switch-account").hidden = !data.account;
+  get("review-status").textContent = data.account
+    ? "核实记录提交后由另一账户独立复核。系统结论以冻结快照和证据门控为准。"
+    : "使用受控工作台的分析员或合规复核员账号，可提交或复核核实记录。";
+  const byTarget = new Map();
+  for (const item of data.items) {
+    if (!byTarget.has(item.target)) byTarget.set(item.target, []);
+    byTarget.get(item.target).push(item);
+  }
+  box.replaceChildren(...Object.entries(data.targets).map(([target, passed]) => {
+    const card = element("section", "", "review-item");
+    const head = element("div", "", "review-item-head");
+    const title = element("h3", reviewTitle(target));
+    title.dataset.reviewTarget = target;
+    title.tabIndex = -1;
+    head.append(title, element("span", passed ? "系统通过" : "系统待核实", "review-badge"));
+    if (data.can_submit) head.append(reviewButton("记录核实", () => openReviewDialog(target)));
+    card.append(head, element("p", reviewGuidance[target] || "核对原始记录并说明证据是否覆盖此项。", "muted small-text"));
+    const records = byTarget.get(target) || [];
+    if (!records.length) card.append(element("p", "尚未提交核实记录。", "muted small-text"));
+    for (const item of records) {
+      const entry = element("article", "", "review-record");
+      const state = item.decision ? item.decision.outcome === "accept" ? "已复核" : "退回补证" : "待独立复核";
+      entry.append(element("strong", `${findingLabels[item.finding]} · ${state}`),
+        element("p", `${item.actor} · ${item.created_at}`, "muted small-text"),
+        element("p", item.notes));
+      if (item.evidence_refs.length) {
+        const evidenceList = element("div", "", "claim-refs");
+        evidenceList.append(...item.evidence_refs.map(reference));
+        entry.append(evidenceList);
+      }
+      if (item.decision) {
+        entry.append(element("p", `${item.decision.actor} · ${item.decision.created_at}`, "muted small-text"),
+          element("p", item.decision.notes));
+      } else if (data.can_decide && data.account.name !== item.actor) {
+        entry.append(reviewButton("复核记录", () => openReviewDialog(target, item)));
+      }
+      card.append(entry);
+    }
+    return card;
+  }));
+}
+
+async function loadReviews(selectedView = view) {
+  const id = snapshot;
+  try {
+    const data = await request(`${reviewApi}/${id}`);
+    if (selectedView !== view || data.run_id !== runId) return;
+    renderReviewItems(data);
+  } catch (error) {
+    if (selectedView === view) get("review-status").textContent = error.message;
+  }
+}
+
+get("review-close").addEventListener("click", () => reviewDialog.close());
+get("review-evidence").addEventListener("change", (event) => {
+  const field = get("review-refs");
+  const existing = new Set(field.value.split(/\s+/).filter(Boolean));
+  if (event.target.value) existing.add(event.target.value);
+  field.value = [...existing].join("\n");
+  event.target.value = "";
+});
+get("review-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = reviewInput;
+  if (!input || input.snapshot !== snapshot || input.runId !== runId) return;
+  const outcome = get("review-outcome").value;
+  const notes = get("review-notes").value.trim();
+  const feedback = get("review-feedback");
+  const save = get("review-save");
+  const refsToSubmit = get("review-refs").value.split(/\s+/).filter(Boolean);
+  if (notes.length < 12 || (!input.proposal && (refsToSubmit.length > 8 || refsToSubmit.some((ref) => !refs.test(ref))))) {
+    feedback.textContent = "请填写至少 12 字的说明，并检查证据引用格式与数量。";
+    feedback.hidden = false;
+    return;
+  }
+  const endpoint = `${reviewApi}/${input.snapshot}`;
+  save.disabled = true;
+  feedback.hidden = true;
+  try {
+    if (input.proposal) {
+      await request(`${endpoint}/${input.proposal.id}/decision`, { run_id: input.runId, outcome, notes });
+    } else {
+      await request(endpoint, {
+        id: input.id, run_id: input.runId, target: input.target, finding: outcome, notes, evidence_refs: refsToSubmit,
+      });
+    }
+    if (input === reviewInput) reviewDialog.close();
+    if (input.snapshot === snapshot) await loadReviews();
+  } catch (error) {
+    if (input === reviewInput) {
+      feedback.textContent = error.message;
+      feedback.hidden = false;
+    }
+  } finally {
+    save.disabled = false;
+  }
+});
+
 async function openCase(id, focus = false) {
   if (!ids.test(id)) return;
   const currentView = ++view;
   snapshot = id;
   runId = "";
+  reviewEvidence = new Map();
+  if (reviewDialog.open) reviewDialog.close();
+  get("review-items").replaceChildren();
+  get("review-account").textContent = "";
+  get("review-status").textContent = "等待调查结果。";
   timelineOffset = 0;
   selectedNodeId = "";
+  selectedConnection = "";
+  mapViewport = null;
+  get("graph-selection").hidden = true;
   stopReplay();
   notice("正在打开案件…");
   renderCaseButtons();
@@ -664,7 +950,7 @@ async function openCase(id, focus = false) {
   get("evidence-inspector").hidden = true;
   get("empty").hidden = true;
   get("insp-ref").textContent = "—";
-  get("evidence").textContent = "选择泳道节点、时间线事件或主张引用以核对原始证据。";
+  get("evidence").textContent = "选择图谱节点、时间线事件或主张引用以核对原始证据。";
   get("report-text").textContent = "";
   get("report-content").hidden = true;
   get("verify-report").disabled = true;
@@ -707,11 +993,16 @@ async function openCase(id, focus = false) {
     get("hypotheses").replaceChildren(element("p", "此快照暂无竞争假设记录。", "muted small-text"));
     get("hyp-count").textContent = "";
 
+    for (const item of graphData?.evidence || []) {
+      if (refs.test(item.evidence_ref) && !reviewEvidence.has(item.evidence_ref)) {
+        reviewEvidence.set(item.evidence_ref, `${item.input_name || item.kind} · ${item.evidence_ref}`);
+      }
+    }
     currentGraphModel = buildGraphModel(graphData, tlItems || []);
     replayStep = currentGraphModel.maxStep;
-    renderSwimlane();
-    get("tab-meta").textContent = `${currentGraphModel.nodes.length} 个节点 · ${currentGraphModel.edges.length} 条连接`;
     get("case-view").hidden = false;
+    renderSwimlane();
+    get("tab-meta").textContent = `${currentGraphModel.nodes.length} 个节点 · ${currentGraphModel.edgeCount} 条连接`;
     get("evidence-inspector").hidden = false;
     notice();
     if (focus) {
@@ -742,23 +1033,30 @@ async function openCase(id, focus = false) {
       not_supported_by_current_evidence: "否",
     })[decision.verdict] || "未";
 
-    for (const [key, label] of Object.entries({
-      key_facts_grounded: "关键事实",
-      source_coverage_complete: "来源覆盖",
-      independent_corroboration: "独立佐证",
-      no_unresolved_conflicts: "无未解决冲突",
-    })) {
+    for (const [key, label] of Object.entries(checkLabels)) {
       const ok = Boolean(decision.checklist[key]);
-      addFact(facts, label, ok ? "通过 ✓" : "待核实", ok);
+      addFact(facts, label, ok ? "通过 ✓" : "待核实", ok, `check:${key}`);
     }
 
-    const gapText = (decision.blocking_gaps || []).map((code) => gapLabels[code] || code).join(" · ");
-    const recText = (decision.recommended_evidence || []).map((text) => recommendationLabels[text] || text).join("；");
-    const gapSummary = gapText
-      ? `阻断结案缺口：${gapText}${recText ? ` ｜ 建议补充：${recText}` : ""}`
-      : "";
-    get("gaps").textContent = gapSummary;
-    get("gaps").hidden = !gapSummary;
+    const gaps = get("gaps");
+    const blocking = decision.blocking_gaps || [];
+    const recommendations = decision.recommended_evidence || [];
+    gaps.replaceChildren();
+    gaps.hidden = !blocking.length && !recommendations.length;
+    if (blocking.length) gaps.append(element("strong", "阻断结案缺口"));
+    for (const code of blocking) {
+      const row = element("div", "", "gap-review-row");
+      row.append(element("span", gapLabels[code] || code), reviewButton("核实缺口", () => focusReview(`gap:${code}`)));
+      gaps.append(row);
+    }
+    for (const recommendation of recommendations) {
+      const row = element("div", `建议补充 · ${recommendationLabels[recommendation] || recommendation}`, "gap-review-row");
+      if (recommendation === "verify causal linkage between temporally adjacent cross-source events") {
+        row.append(reviewButton("核实关联", () => focusReview("relation:cross_source_causality")));
+      }
+      gaps.append(row);
+    }
+    const reviewLoad = loadReviews(currentView);
 
     const labels = {
       endpoint_compromise: "端点失陷",
@@ -800,7 +1098,7 @@ async function openCase(id, focus = false) {
     get("verify-report").disabled = false;
     get("view-report").disabled = false;
 
-    const pkg = await request(`${api}/${id}/package`).catch(() => null);
+    const [pkg] = await Promise.all([request(`${api}/${id}/package`).catch(() => null), reviewLoad]);
     if (currentView !== view) return;
     renderPolicyAndPackage(pkg);
   } catch (error) {
@@ -889,8 +1187,15 @@ get("connect").addEventListener("click", () => {
   get("case-view").hidden = true;
   get("cases").replaceChildren();
   get("token").value = "";
+  get("authentication").hidden = true;
+  get("switch-account").hidden = !token;
   notice();
   loadCases(0, query().get("snapshot"));
+});
+get("switch-account").addEventListener("click", () => {
+  showError({ status: 401, message: "" });
+  if (reviewDialog.open) reviewDialog.close();
+  get("token").focus();
 });
 get("token").addEventListener("keydown", (event) => { if (event.key === "Enter") get("connect").click(); });
 
@@ -1591,7 +1896,7 @@ async function configureIntake() {
   try {
     const config = await request(`${intakeApi}/modules`);
     intakeModules = config.modules;
-    get("workspace-mode").textContent = config.mode === "controlled" ? "受控 · 只读" : "本地工作台";
+    get("workspace-mode").textContent = config.mode === "controlled" ? "受控工作台" : "本地工作台";
     get("workspace-mode").hidden = false;
     if (!intakeModules.length) return;
     for (const id of ["open-intake", "start-intake", "lab-link"]) get(id).hidden = false;

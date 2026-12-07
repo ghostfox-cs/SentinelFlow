@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from secrets import token_bytes, token_urlsafe
 
-from sentinelflow.investigation_security import _account, secret_digest
+from sentinelflow.investigation_security import ROLE_ACTIONS, _account, secret_digest
 
 
 def _write_new(path, data):
@@ -23,13 +23,14 @@ def main():
     parser.add_argument("--snapshot-id", action="append", default=[])
     parser.add_argument("--all-cases", action="store_true")
     parser.add_argument("--raw", action="store_true")
+    parser.add_argument("--role", choices=ROLE_ACTIONS, default="viewer")
     args = parser.parse_args()
     salt, secret = token_bytes(16), token_urlsafe(32)
     actions = ["investigation:read"]
     if args.raw:
         actions.append("evidence:raw")
     entry = {
-        "actions": actions, "case_ids": args.case_id, "snapshot_ids": args.snapshot_id,
+        "role": args.role, "actions": actions, "case_ids": args.case_id, "snapshot_ids": args.snapshot_id,
         "all_cases": args.all_cases, "verifiers": [{"salt": salt.hex(), "sha256": secret_digest(salt, secret)}],
     }
     try:

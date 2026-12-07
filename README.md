@@ -102,7 +102,7 @@ docker compose logs --tail 60 db migrate app
 2. 数据来源默认是 **生成新的演练数据**，也可以选择一条已回放的演练。提交后系统会导入模拟邮件和合成终端事件，冻结快照并运行调查。
 3. 工作台自动打开调查结果。可在事件泳道和时间线核对证据，点击 **查看调查报告** 核验报告，或 **导出调查包**。之后可以从案件列表重新打开结果。
 
-案件提交适用于默认的本地 Compose 模式，受控调查接口提供只读访问。后续调查模块在 `sentinelflow/intake.py` 的 `MODULES` 注册来源查询和调查入口，沿用提交接口与快照结果页。
+案件提交适用于默认的本地 Compose 模式。受控模式按账户角色开放核实与复核，保留冻结快照的只读权限。后续调查模块在 `sentinelflow/intake.py` 的 `MODULES` 注册来源查询和调查入口，沿用提交接口与快照结果页。
 
 ## 在实验室运行演练
 
@@ -319,24 +319,30 @@ docker compose up --build --wait
 升级失败时，将备份恢复到独立 PostgreSQL 实例，抽核原证据后切换回已验证的旧镜像。
 升级演练与日志的具体口径见 [v0.1.1 发布验收](docs/release-v0.1.1.md)。
 
-### 受控调查 API
+### 受控调查账户和角色
 
 默认 Compose 适合回环接口上的本地演练。使用受控配置时，为每个调查账户
-生成独立的 bearer 凭证。以下示例仅授予一个逻辑案件的读取权。确需原文访问的账户
-在创建凭证时另加 `--raw`。只含快照 ID 的案件可用 `--snapshot-id` 授权。
+生成独立的 bearer 凭证，并通过 `--case-id` 或 `--snapshot-id` 缩小案件范围。
+
+| 账户角色 | 工作台权限 |
+| --- | --- |
+| `viewer` 查看者 | 查看授权案件、证据元数据和核实记录 |
+| `analyst` 分析员 | 查看授权案件并提交证据、核实结论和依据 |
+| `compliance_reviewer` 合规复核员 | 对另一账户提交的记录接受或退回补证 |
+
+管理员通过验证文件开通、撤销账户和更改角色。旧账户沿用查看者角色。原始证据下载单独通过 `--raw` 授权。
 
 ```bash
-python -m sentinelflow.credentials reviewer --case-id YOUR_CASE_ID \
-  --verifiers investigation-accounts.json --token-file reviewer.token
+python -m sentinelflow.credentials analyst-01 --role analyst --case-id YOUR_CASE_ID \
+  --verifiers analyst-01.verifiers.json --token-file analyst-01.token
+python -m sentinelflow.credentials reviewer-01 --role compliance_reviewer --case-id YOUR_CASE_ID \
+  --verifiers reviewer-01.verifiers.json --token-file reviewer-01.token
 ```
 
-保管 `reviewer.token`，通过独立渠道交给该账户持有人。
-`investigation-accounts.json` 仅向应用容器提供加盐验证摘要。多个账户
-合并到该文件的 `accounts` 对象。轮换时为同一账户添加新 verifier，
-完成客户端切换后移除旧 verifier，并重启应用加载文件。
+将各 verifier 条目合并到部署用 `investigation-accounts.json` 的 `accounts` 对象。仅将个人令牌交给账户持有人。撤销账户时删除相应条目。轮换令牌时为同一账户添加新 verifier，完成切换后移除旧 verifier。更新文件后重启应用加载配置。
 
 在 PostgreSQL 创建独立 API 登录角色。应用角色由
-`scripts/configure_investigation_role.sql` 授予读取和追加审计所需权限，
+`scripts/configure_investigation_role.sql` 授予读取、追加核实记录和审计所需权限，
 迁移和导入另用操作角色。在 Linux 或 Windows CMD 的 `.env` 文件中设置
 `SENTINELFLOW_API_ACCOUNTS_PATH` 和 `SENTINELFLOW_APP_DATABASE_URL`，
 并配置账户文件对容器运行用户可读。启动命令在两种终端相同。
@@ -350,3 +356,12 @@ docker compose -f compose.yaml -f compose.controlled.yaml up --build --wait
 路径时，先启用受控配置与 TLS，显式设置受信任 Host，仅代理需要对外提供的
 调查路径。应用按直连对端计入匿名预算，忽略转发头。旧本地演练继续使用
 基础 Compose 配置。
+
+
+### 核实阻断结案缺口
+
+打开案件，在「关键事实」「来源覆盖」「独立佐证」或缺口旁点「核实」。分析员提交支持、反驳或证据不足的结论，写明依据或补证计划，并引用本案已校验的证据。合规复核员在同一页面接受记录或退回补证。系统在每个调查运行上保存操作人、时间、原始提交和复核决定，可通过 `GET /api/v1/reviews/{snapshot_id}?run_id={run_id}` 查询历史运行。人工评价与冻结快照的系统结论均可查看。
+
+- **SMTP 接收记录**：用 Message-ID、收件人、时间窗和（如有）队列 ID 查找邮件服务器实际接收记录。演练样例只有模拟投递记录时，该缺口继续生效。若演练来源确实采集到了 `smtp.accepted` 事件，可使用 `ingest-psl` 导入对应的原始演练记录。真实网关日志需要接入其源适配器，保留原始证据及 Message-ID、收件人和接收时间。
+- **跨来源关联**：引用来自至少两类来源的本案事件，说明它们共享的标识、时序和排除其他解释的依据。仅观察到时间相邻时，登记为证据不足。
+- **补证后重跑**：导入补充证据后，对同一案件使用原关联场景，带上此前与新增导入批次，通过 `build-graph ... --scenario ... --supersedes <旧快照 ID>` 建立新快照，再运行 `investigate <新快照 ID>` 更新证据门控。
