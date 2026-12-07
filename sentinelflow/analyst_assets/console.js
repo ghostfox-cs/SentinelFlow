@@ -2,11 +2,27 @@
 
 const get = (id) => document.getElementById(id);
 const api = "/api/v1/cases";
+const intakeApi = "/api/v1/intake";
 const pageSize = 20;
 const ids = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const refs = /^(?:[0-9a-f-]+:[1-9][0-9]*|scenario:sha256:[0-9a-f]{64})$/;
 const SVG_NS = "http://www.w3.org/2000/svg";
-const selection = new URLSearchParams(location.search).get("snapshot");
+const query = () => new URLSearchParams(location.search);
+const gapLabels = {
+  smtp_acceptance_unobserved: "缺少邮件服务器接收记录（SMTP）",
+  independent_corroboration_unobserved: "缺少独立来源佐证",
+  scoped_investigation_chain_unverified: "邮件、身份与终端事件的关联待核实",
+  scenario_assignment_unresolved: "收件人与终端的关联待核实",
+  scenario_link_access_unobserved: "未观察到邮件链接访问",
+  process_creation_unobserved: "未观察到进程创建记录",
+  network_connection_unobserved: "未观察到网络连接记录",
+  source_evidence_unavailable: "缺少原始证据",
+  unverified_source_evidence: "原始证据待核验",
+};
+const recommendationLabels = {
+  "collect SMTP acceptance for the scoped message and recipient": "查找该邮件和收件人的邮件服务器接收记录",
+  "collect an additional telemetry source tied to the same scoped activity": "补充同一活动的独立日志来源",
+};
 
 let token = "";
 let snapshot = "";
@@ -52,9 +68,13 @@ function notice(text = "") {
   get("notice").hidden = !text;
 }
 
-async function request(path) {
+async function request(path, payload) {
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  if (payload) headers["Content-Type"] = "application/json";
   const response = await fetch(path, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    headers,
+    method: payload ? "POST" : "GET",
+    body: payload ? JSON.stringify(payload) : undefined,
     credentials: "same-origin",
     cache: "no-store",
     redirect: "error",
@@ -65,12 +85,18 @@ async function request(path) {
       403: "当前账户没有访问权限。",
       404: "该快照或调查记录不可用。",
       409: "证据或报告未通过完整性校验。",
+      422: "请检查案件名称和数据来源。",
       429: "请求过于频繁，请稍后重试。",
+      503: "服务暂时不可用，请稍后重试。",
     };
     const body = await response.json().catch(() => ({}));
-    const detail = body.detail === "Investigation run changed"
-      ? "调查记录已更新，请刷新案件后再查看报告。"
-      : "";
+    const detail = {
+      "Investigation run changed": "调查记录已更新，请刷新案件后再查看报告。",
+      exercise_not_ready: "所选演练尚未完成回放。请重新选择数据来源。",
+      exercise_evidence_incomplete: "演练数据未通过核验，请选择其他来源或生成新的演练数据。",
+      submission_conflict: "提交编号已被使用，请重新打开案件表单。",
+      intake_read_only: "当前工作台为只读模式。",
+    }[body.detail];
     const error = new Error(detail || messages[response.status] || `请求失败（HTTP ${response.status}）。`);
     error.status = response.status;
     throw error;
@@ -89,6 +115,7 @@ function showError(error) {
     get("cases").replaceChildren();
     get("case-count").textContent = "0";
     get("case-view").hidden = true;
+    get("evidence-inspector").hidden = true;
     get("empty").hidden = false;
     get("more-cases").hidden = true;
     get("authentication").hidden = false;
@@ -154,7 +181,7 @@ async function loadEvidence(ref) {
   const panel = get("evidence");
   get("insp-ref").textContent = ref;
   panel.textContent = "正在核验字节级证据完整性…";
-  if (matchMedia("(max-width: 1180px)").matches) panel.scrollIntoView({ block: "nearest" });
+  if (matchMedia("(max-width: 1180px)").matches) get("evidence-inspector").scrollIntoView({ block: "start" });
   try {
     const data = await request(`${api}/${snapshot}/evidence/${encodeURIComponent(ref)}`);
     if (currentView !== view || currentEvidence !== evidence) return;
@@ -612,15 +639,17 @@ function renderCaseButtons() {
       element("span", item.case_id || "案件快照", "case-btn-title"),
       element("span", item.snapshot_status === "frozen" ? "冻结" : "部分", "mono small-text muted"),
     );
-    const meta = element("div", `${id.slice(0, 8)} · ${item.created_at.slice(0, 10)} · gaps:${item.gap_count}`, "case-btn-meta mono");
+    const meta = element("div", `${id.slice(0, 8)} · ${item.created_at.slice(0, 10)} · ${item.gap_count} 项缺口`, "case-btn-meta mono");
     button.append(top, meta);
-    button.addEventListener("click", () => openCase(id));
+    button.addEventListener("click", () => openCase(id, true));
     return button;
   });
-  get("cases").replaceChildren(...buttons);
+  get("cases").replaceChildren(...(buttons.length ? buttons : [
+    element("p", q ? "没有符合条件的案件。" : "暂无案件。", "muted small-text"),
+  ]));
 }
 
-async function openCase(id) {
+async function openCase(id, focus = false) {
   if (!ids.test(id)) return;
   const currentView = ++view;
   snapshot = id;
@@ -628,17 +657,20 @@ async function openCase(id) {
   timelineOffset = 0;
   selectedNodeId = "";
   stopReplay();
-  notice();
+  notice("正在打开案件…");
   renderCaseButtons();
 
   get("case-view").hidden = true;
+  get("evidence-inspector").hidden = true;
   get("empty").hidden = true;
   get("insp-ref").textContent = "—";
   get("evidence").textContent = "选择泳道节点、时间线事件或主张引用以核对原始证据。";
   get("report-text").textContent = "";
   get("report-content").hidden = true;
   get("verify-report").disabled = true;
+  get("view-report").disabled = true;
   renderPolicyAndPackage(null);
+  switchTab("swimlane");
 
   try {
     const [data, graphData, tlItems] = await Promise.all([
@@ -650,6 +682,7 @@ async function openCase(id) {
 
     const url = new URL(location.href);
     url.searchParams.set("snapshot", id);
+    url.searchParams.delete("activity");
     history.replaceState(null, "", url);
 
     const title = data.case_id || "案件快照";
@@ -677,8 +710,14 @@ async function openCase(id) {
     currentGraphModel = buildGraphModel(graphData, tlItems || []);
     replayStep = currentGraphModel.maxStep;
     renderSwimlane();
-    get("tab-meta").textContent = `${currentGraphModel.nodes.length} nodes · ${currentGraphModel.edges.length} edges`;
+    get("tab-meta").textContent = `${currentGraphModel.nodes.length} 个节点 · ${currentGraphModel.edges.length} 条连接`;
     get("case-view").hidden = false;
+    get("evidence-inspector").hidden = false;
+    notice();
+    if (focus) {
+      get("case-title").focus({ preventScroll: true });
+      get("case-title").scrollIntoView({ block: "nearest" });
+    }
 
     if (data.snapshot_status !== "frozen") return;
     const analysis = await request(`${api}/${id}/analysis`).catch((error) => {
@@ -713,8 +752,8 @@ async function openCase(id) {
       addFact(facts, label, ok ? "通过 ✓" : "待核实", ok);
     }
 
-    const gapText = (decision.blocking_gaps || []).join(" · ");
-    const recText = (decision.recommended_evidence || []).join("；");
+    const gapText = (decision.blocking_gaps || []).map((code) => gapLabels[code] || code).join(" · ");
+    const recText = (decision.recommended_evidence || []).map((text) => recommendationLabels[text] || text).join("；");
     const gapSummary = gapText
       ? `阻断结案缺口：${gapText}${recText ? ` ｜ 建议补充：${recText}` : ""}`
       : "";
@@ -759,16 +798,20 @@ async function openCase(id) {
     if (hypNodes.length) get("hypotheses").replaceChildren(...hypNodes);
 
     get("verify-report").disabled = false;
+    get("view-report").disabled = false;
 
     const pkg = await request(`${api}/${id}/package`).catch(() => null);
     if (currentView !== view) return;
     renderPolicyAndPackage(pkg);
   } catch (error) {
-    if (currentView === view) showError(error);
+    if (currentView === view) {
+      if (get("case-view").hidden) get("empty").hidden = false;
+      showError(error);
+    }
   }
 }
 
-async function loadCases(offset = 0) {
+async function loadCases(offset = 0, selected = "") {
   const currentList = ++list;
   get("more-cases").disabled = true;
   try {
@@ -778,11 +821,7 @@ async function loadCases(offset = 0) {
     renderCaseButtons();
     listOffset = data.next_offset;
     get("more-cases").hidden = listOffset === null;
-    if (!offset && (snapshot || (selection && ids.test(selection)) || loadedCases.length)) {
-      await openCase(snapshot || (selection && ids.test(selection) ? selection : loadedCases[0].snapshot_id));
-    } else if (!offset) {
-      get("empty").hidden = false;
-    }
+    if (!offset && selected && ids.test(selected)) await openCase(selected);
   } catch (error) {
     if (currentList === list) showError(error);
   } finally {
@@ -841,7 +880,7 @@ get("btn-play-seq").addEventListener("click", () => {
 
 // --- Case Controls, Auth, Pagination & Verified Report ---
 get("case-search").addEventListener("input", renderCaseButtons);
-get("reload").addEventListener("click", () => { notice(); loadCases(); });
+get("reload").addEventListener("click", () => { notice(); loadCases(0, snapshot); });
 get("more-cases").addEventListener("click", () => { if (listOffset !== null) loadCases(listOffset); });
 get("connect").addEventListener("click", () => {
   token = get("token").value.trim();
@@ -851,7 +890,7 @@ get("connect").addEventListener("click", () => {
   get("cases").replaceChildren();
   get("token").value = "";
   notice();
-  loadCases();
+  loadCases(0, query().get("snapshot"));
 });
 get("token").addEventListener("keydown", (event) => { if (event.key === "Enter") get("connect").click(); });
 
@@ -927,6 +966,7 @@ get("cmd-close").addEventListener("click", () => { cmdModal.hidden = true; });
 cmdModal.addEventListener("click", (e) => { if (e.target === cmdModal) cmdModal.hidden = true; });
 cmdInput.addEventListener("input", (e) => renderCmd(e.target.value));
 document.addEventListener("keydown", (e) => {
+  if (get("intake-dialog").open) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openCmd(); }
   if (e.key === "Escape" && !cmdModal.hidden) cmdModal.hidden = true;
 });
@@ -1491,13 +1531,120 @@ function playIntroAnimation() {
 get("intro-skip").addEventListener("click", finishIntroImmediate);
 get("btn-replay-intro").addEventListener("click", playIntroAnimation);
 
-// Auto-play once per browser session unless user prefers reduced motion
-try {
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (!reduced && !sessionStorage.getItem("sf_ghostfox_intro_seen")) {
-    sessionStorage.setItem("sf_ghostfox_intro_seen", "1");
-    requestAnimationFrame(playIntroAnimation);
-  }
-} catch {}
+get("view-report").addEventListener("click", () => {
+  switchTab("hypotheses");
+  get("verify-report").click();
+  get("report-content").scrollIntoView({ block: "start" });
+});
 
-loadCases();
+const intakeDialog = get("intake-dialog");
+const intakeModule = get("intake-module");
+const intakeSource = get("intake-source");
+let intakeModules = [];
+let sourceRequest = 0;
+let pendingSubmission;
+let submitting = false;
+
+function intakeStatus(message = "", error = false) {
+  const status = get("intake-status");
+  status.textContent = message;
+  status.hidden = !message;
+  status.dataset.error = String(error);
+}
+
+async function loadSources(selected = "") {
+  const module = intakeModules.find(({ id }) => id === intakeModule.value);
+  const current = ++sourceRequest;
+  const hint = get("intake-source-hint");
+  intakeSource.replaceChildren(new Option(module.new_source_label, ""));
+  hint.textContent = `${module.source_hint} 正在读取已有来源…`;
+  if (selected) get("submit-intake").disabled = true;
+  try {
+    const suffix = selected ? `?selected=${encodeURIComponent(selected)}` : "";
+    const data = await request(`${intakeApi}/modules/${encodeURIComponent(module.id)}/sources${suffix}`);
+    if (current !== sourceRequest) return;
+    const dates = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+    for (const item of data.items) {
+      intakeSource.add(new Option(
+        `${item.label} · ${dates.format(new Date(item.created_at))} · ${item.id.slice(0, 8)}`, item.id,
+      ));
+    }
+    hint.textContent = module.source_hint;
+    if (selected && data.items.some((item) => item.id === selected)) intakeSource.value = selected;
+    else if (selected) intakeStatus("所选演练尚未完成回放，请确认数据来源。", true);
+  } catch {
+    if (current === sourceRequest) hint.textContent = "暂时无法读取已有来源。仍可生成新的演练数据。";
+  } finally {
+    if (current === sourceRequest && !submitting) get("submit-intake").disabled = false;
+  }
+}
+
+function openIntake(activity = "") {
+  if (!intakeModules.length || intakeDialog.open) return;
+  intakeStatus();
+  intakeDialog.showModal();
+  get("intake-name").focus();
+  loadSources(activity);
+}
+
+async function configureIntake() {
+  try {
+    const config = await request(`${intakeApi}/modules`);
+    intakeModules = config.modules;
+    get("workspace-mode").textContent = config.mode === "controlled" ? "受控 · 只读" : "本地工作台";
+    get("workspace-mode").hidden = false;
+    if (!intakeModules.length) return;
+    for (const id of ["open-intake", "start-intake", "lab-link"]) get(id).hidden = false;
+    get("workspace-hint").textContent = "新建案件开始调查，或从案件列表查看已有结果。";
+    intakeModule.replaceChildren(...intakeModules.map(({ id, label }) => new Option(label, id)));
+    const activity = query().get("activity");
+    if (activity && ids.test(activity) && intakeModules.some(({ id }) => id === "psl")) {
+      intakeModule.value = "psl";
+      openIntake(activity);
+    }
+  } catch {
+    get("workspace-hint").textContent = "暂时无法读取案件提交设置。请刷新页面重试，或从案件列表查看已有结果。";
+  }
+}
+
+get("open-intake").addEventListener("click", () => openIntake());
+get("start-intake").addEventListener("click", () => openIntake());
+get("close-intake").addEventListener("click", () => intakeDialog.close());
+intakeDialog.addEventListener("cancel", (event) => {
+  if (submitting) event.preventDefault();
+});
+intakeModule.addEventListener("change", () => { intakeStatus(); loadSources(); });
+
+get("intake-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (submitting) return;
+  const name = get("intake-name").value.trim();
+  if (!name) {
+    intakeStatus("请输入案件名称。", true);
+    get("intake-name").focus();
+    return;
+  }
+  const input = { module: intakeModule.value, case_name: name, source_id: intakeSource.value || null };
+  const key = JSON.stringify(input);
+  if (pendingSubmission?.key !== key) pendingSubmission = { key, id: crypto.randomUUID() };
+  submitting = true;
+  get("intake-fields").disabled = get("close-intake").disabled = get("submit-intake").disabled = true;
+  intakeStatus("正在导入证据并生成调查结果…");
+  try {
+    const result = await request(`${intakeApi}/submissions`, { ...input, request_id: pendingSubmission.id });
+    pendingSubmission = undefined;
+    get("intake-form").reset();
+    intakeDialog.close();
+    get("case-search").value = "";
+    showToast("案件已提交，调查结果已生成。");
+    await Promise.all([loadCases(), openCase(result.snapshot_id, true)]);
+  } catch (error) {
+    intakeStatus(error.status ? error.message : "连接中断，表单已保留。请重试同一次提交。", true);
+  } finally {
+    submitting = false;
+    get("intake-fields").disabled = get("close-intake").disabled = get("submit-intake").disabled = false;
+  }
+});
+
+configureIntake();
+loadCases(0, query().get("snapshot"));

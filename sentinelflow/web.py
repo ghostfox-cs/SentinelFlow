@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from typing import Annotated
 
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 
@@ -17,3 +17,11 @@ def session_for(request: Request) -> Iterator[Session]:
 
 
 Database = Annotated[Session, Depends(session_for, scope="function")]
+
+
+def require_local_post(request: Request) -> None:
+    origin = request.headers.get("origin")
+    if request.headers.get("sec-fetch-site") == "cross-site" or (
+        origin is not None and origin != str(request.base_url).rstrip("/")
+    ):
+        raise HTTPException(403, "Use the local exercise page")
