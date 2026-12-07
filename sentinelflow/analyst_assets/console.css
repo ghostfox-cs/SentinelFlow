@@ -70,16 +70,6 @@ h1, h2, p { margin: 0; }
 .sage-text { color: var(--sage); }
 .full-width { width: 100%; }
 
-.intro-canvas {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 88px;
-  height: 64px;
-  pointer-events: none;
-  z-index: 1;
-}
-
 /* --- App Shell & Top Header --- */
 .app-shell {
   min-height: 100vh;
@@ -91,8 +81,7 @@ h1, h2, p { margin: 0; }
   position: sticky;
   top: 0;
   z-index: 20;
-  overflow: clip;
-  padding: 10px 122px 10px 16px;
+  padding: 10px 16px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -102,14 +91,11 @@ h1, h2, p { margin: 0; }
   flex-wrap: wrap;
 }
 
-#btn-replay-intro { position: absolute; top: 12px; right: 16px; }
-.fox-slot > .intro-canvas { position: static; width: 30px; height: 30px; }
-
 .topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
 
 .fox-slot {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 8px;
   background: var(--fox-soft);
   border: 1px solid var(--fox-border);
@@ -770,8 +756,7 @@ tr:last-child td { border-bottom: 0; }
   .case-list { max-height: 240px; overflow-y: auto; }
   .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
   .cmd-trigger, .hdr-badge, .mode-pill { display: none; }
-  .topbar { padding-right: 16px; }
-  .topbar-left { width: 100%; padding-right: 106px; }
+  .topbar-left { width: 100%; }
   .brand-crumb { overflow: hidden; }
   .tabs-group { flex-wrap: wrap; }
   .tab-btn { white-space: nowrap; }
@@ -823,9 +808,3 @@ tr:last-child td { border-bottom: 0; }
 .graph-relations { flex-basis: 100%; margin: 0; padding-left: 18px; }
 .graph-relations li { margin: 4px 0; }
 .graph-relations li > * { margin-right: 6px; }
-
-@media (prefers-reduced-motion: reduce) {
-  #btn-replay-intro { display: none; }
-  .topbar { padding-right: 16px; }
-  .topbar-left { padding-right: 0; }
-}
