@@ -8,80 +8,222 @@
   <script src="/analyst/assets/console.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>SentinelFlow<span class="divider"></span><span class="brand-subtitle">Analyst Console</span></div>
-    <a href="/lab">演练实验室 <span aria-hidden="true">↗</span></a>
-  </header>
+  <!-- 3D Sleeping-Fox Entrance Overlay (Zero external CDN, CSP-safe) -->
+  <div id="intro-overlay" class="intro-overlay" aria-hidden="true" hidden>
+    <button id="intro-skip" type="button" class="intro-skip">跳过 ✕</button>
+    <div class="intro-stage">
+      <div class="intro-fox-spacer"></div>
+      <div id="intro-brand" class="intro-brand">
+        <div class="intro-wordmark">
+          <span id="intro-letter-s" class="intro-letter-s">S</span><span id="intro-rest" class="intro-rest">entinelFlow</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <canvas id="intro-3d-canvas" class="intro-canvas" aria-hidden="true" hidden></canvas>
 
-  <main class="shell">
-    <section class="heading">
-      <div><h1>调查工作台</h1><p>按冻结快照核对结论、时间线与证据引用。</p></div>
-      <button id="reload" class="secondary" type="button">刷新案件</button>
-    </section>
-    <section id="authentication" class="auth panel" aria-label="调查访问令牌" hidden>
-      <label for="token">访问令牌</label>
-      <input id="token" type="password" autocomplete="off" spellcheck="false">
-      <button id="connect" type="button">连接</button>
-    </section>
-    <p id="notice" class="notice" role="status" hidden></p>
-
-    <div class="workspace">
-      <aside class="panel cases" aria-labelledby="case-label">
-        <div class="panel-head"><h2 id="case-label">案件快照</h2></div>
-        <nav id="cases" aria-label="案件快照"></nav>
-        <button id="more-cases" class="secondary" type="button" hidden>加载更多</button>
-      </aside>
-
-      <div id="case-view" class="case-view" hidden>
-        <section class="panel case-overview" aria-label="案件结论">
-          <div class="case-header">
-            <div><h2 id="case-title"></h2><p id="snapshot-label" class="mono"></p></div>
-            <span id="verdict" class="verdict">未调查</span>
-          </div>
-          <dl id="facts" class="facts"></dl>
-          <p id="gaps" class="gap-note" hidden></p>
-        </section>
-
-        <div class="detail-grid">
-          <div class="detail-main">
-            <section class="panel" aria-labelledby="timeline-label">
-              <div class="panel-head timeline-heading">
-                <h2 id="timeline-label">事件时间线 <span>UTC</span></h2>
-                <div class="pagination">
-                  <button id="previous" class="secondary small" type="button">上一页</button>
-                  <button id="next" class="secondary small" type="button">下一页</button>
-                </div>
-              </div>
-              <div class="table-wrap"><table>
-                <thead><tr><th scope="col">发生时间</th><th scope="col">事件</th><th scope="col">来源</th><th scope="col">引用</th></tr></thead>
-                <tbody id="timeline"></tbody>
-              </table></div>
-            </section>
-            <section class="panel" aria-labelledby="claims-label">
-              <div class="panel-head"><h2 id="claims-label">调查主张</h2></div>
-              <ul id="claims" class="claims"></ul>
-            </section>
-            <section class="panel" aria-labelledby="report-label">
-              <div class="panel-head report-head">
-                <h2 id="report-label">调查报告</h2>
-                <button id="verify-report" type="button">验证并查看</button>
-              </div>
-              <div id="report-content" class="report-content" hidden>
-                <p id="report-status" role="status"></p>
-                <pre id="report-text"></pre>
-              </div>
-            </section>
-          </div>
-
-          <section class="panel evidence" aria-labelledby="evidence-label">
-            <div class="panel-head"><h2 id="evidence-label">证据核对</h2></div>
-            <div id="evidence" class="evidence-body" aria-live="polite">选择时间线事件或主张引用。</div>
-          </section>
+  <div id="app-shell" class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div id="header-fox-slot" class="fox-slot" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 4l4 5h8l4-5-1.5 9.5L12 20 5.5 13.5 4 4z"/>
+            <path d="M9.5 13.5l2.5 2 2.5-2"/>
+          </svg>
+        </div>
+        <div class="brand-crumb">
+          <span class="brand-name">SentinelFlow</span>
+          <span class="crumb-sep">/</span>
+          <span id="hdr-case" class="hdr-case">调查工作台</span>
+          <span class="hdr-badge mono">Ghostfox 2.0</span>
         </div>
       </div>
 
-      <section id="empty" class="panel empty"><h2>选择一个案件快照</h2><p>运行离线 Demo 后，此处会显示冻结的调查结果。</p></section>
+      <button id="cmd-open" type="button" class="cmd-trigger">
+        <span>搜索案件、切换视图或重播动效…</span>
+        <kbd class="mono">⌘K</kbd>
+      </button>
+
+      <div class="topbar-actions">
+        <button id="btn-replay-intro" type="button" class="ghost-btn" title="重播狐狸入场动画">↺ 入场动画</button>
+        <button id="btn-theme" type="button" class="ghost-btn" title="切换深浅色主题">浅色</button>
+        <button id="reload" type="button" class="ghost-btn">刷新案件</button>
+        <span class="mode-pill"><span class="mode-dot"></span>受控 · 只读</span>
+        <a href="/lab" class="lab-link">演练实验室 <span aria-hidden="true">↗</span></a>
+      </div>
+    </header>
+
+    <div class="status-bar">
+      <section id="authentication" class="auth-panel" aria-label="调查访问令牌" hidden>
+        <label for="token">访问令牌</label>
+        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="输入受控 Bearer 访问令牌">
+        <button id="connect" type="button" class="primary-btn">连接</button>
+      </section>
+      <p id="notice" class="notice" role="status" hidden></p>
     </div>
-  </main>
+
+    <div class="workspace">
+      <!-- Left Sidebar: Frozen Case Snapshots -->
+      <aside class="sidebar" aria-labelledby="case-label">
+        <div class="sidebar-head">
+          <h2 id="case-label">冻结案件快照</h2>
+          <span id="case-count" class="mono muted">0</span>
+        </div>
+        <div class="sidebar-search">
+          <input id="case-search" type="search" placeholder="筛选 case_id / 快照 ID…" aria-label="筛选案件快照">
+        </div>
+        <nav id="cases" class="case-list" aria-label="案件快照"></nav>
+        <button id="more-cases" class="ghost-btn full-width" type="button" hidden>加载更多快照</button>
+      </aside>
+
+      <!-- Center Main Workspace -->
+      <main class="main-col">
+        <div id="case-view" class="case-view" hidden>
+          <!-- Verdict & Sufficiency Strip -->
+          <section class="card verdict-card" aria-label="案件结论">
+            <div class="verdict-top">
+              <div class="verdict-title-wrap">
+                <span id="verdict-seal" class="seal-chip" data-state="unknown">未</span>
+                <div>
+                  <div class="verdict-title-row">
+                    <h1 id="case-title"></h1>
+                    <span id="verdict" class="verdict-badge">未调查</span>
+                  </div>
+                  <p id="snapshot-label" class="mono muted"></p>
+                </div>
+              </div>
+              <div id="snapshot-meta" class="snapshot-meta mono muted"></div>
+            </div>
+            <dl id="facts" class="facts-grid"></dl>
+            <div id="gaps" class="gap-banner gap-hatch mono" hidden></div>
+          </section>
+
+          <!-- Tabs Navigation -->
+          <div class="tabs-bar" role="tablist" aria-label="调查视图">
+            <div class="tabs-group">
+              <button type="button" role="tab" class="tab-btn is-active" data-tab="swimlane" aria-selected="true">2D 四层攻击泳道</button>
+              <button type="button" role="tab" class="tab-btn" data-tab="timeline" aria-selected="false">UTC 时间线与主张</button>
+              <button type="button" role="tab" class="tab-btn" data-tab="hypotheses" aria-selected="false">竞争假设与报告核验</button>
+            </div>
+            <span id="tab-meta" class="mono muted tab-meta"></span>
+          </div>
+
+          <!-- Tab 1: 2D 4-Layer Swimlane Graph -->
+          <section id="panel-swimlane" class="tab-panel" role="tabpanel">
+            <div class="card swimlane-card">
+              <div class="swimlane-head">
+                <div>
+                  <div class="card-title">2D 四层攻击时序泳道（L1 邮件 → L2 身份 → L3 终端 → L4 网络与传感器）</div>
+                  <div class="muted small-text">节点严格按 UTC 与拓扑时序从左向右排列 · 点击节点核验字节级证据</div>
+                </div>
+                <div class="legend-row">
+                  <span class="legend-item"><i class="dot dot-fox"></i>高危 / 告警</span>
+                  <span class="legend-item"><i class="dot dot-indigo"></i>实体 / 佐证</span>
+                  <span class="legend-item"><i class="dot dot-amber"></i>待核实 / 缺口</span>
+                </div>
+              </div>
+              <div id="swimlane-svg-wrap" class="swimlane-svg-wrap"></div>
+              <div id="swimlane-scrubber" class="scrubber-bar" hidden>
+                <button id="btn-play-seq" type="button" class="primary-btn small-btn">▶ 播放攻击时序</button>
+                <div class="scrubber-range">
+                  <input id="seq-slider" type="range" min="1" max="1" step="0.02" value="1" aria-label="攻击时序回放进度">
+                </div>
+                <span id="seq-label" class="mono small-text scrubber-label"></span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tab 2: UTC Timeline & Grounded Claims -->
+          <section id="panel-timeline" class="tab-panel" role="tabpanel" hidden>
+            <div class="card">
+              <div class="card-head">
+                <h2>事件时间线 <span class="mono muted small-text">UTC</span></h2>
+                <div class="pagination">
+                  <button id="previous" class="ghost-btn small-btn" type="button">上一页</button>
+                  <button id="next" class="ghost-btn small-btn" type="button">下一页</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">发生时间 (UTC)</th>
+                      <th scope="col">事件类型</th>
+                      <th scope="col">来源</th>
+                      <th scope="col">证据引用</th>
+                    </tr>
+                  </thead>
+                  <tbody id="timeline"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>证据绑定主张</h2>
+                <span class="mono small-text sage-text">Citation Grounded</span>
+              </div>
+              <ul id="claims" class="claims-list"></ul>
+            </div>
+          </section>
+
+          <!-- Tab 3: Competing Hypotheses & Verified Report -->
+          <section id="panel-hypotheses" class="tab-panel" role="tabpanel" hidden>
+            <div class="card">
+              <div class="card-head">
+                <h2>竞争假设矩阵</h2>
+                <span id="hyp-count" class="mono muted small-text"></span>
+              </div>
+              <div id="hypotheses" class="hyp-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>可复现调查报告核验</h2>
+                <button id="verify-report" class="primary-btn small-btn" type="button" disabled>验证并查看报告</button>
+              </div>
+              <div id="report-content" class="report-content" hidden>
+                <p id="report-status" class="report-status" role="status"></p>
+                <pre id="report-text" class="report-pre mono"></pre>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <section id="empty" class="card empty-state">
+          <div class="empty-fox" aria-hidden="true">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 4l4 5h8l4-5-1.5 9.5L12 20 5.5 13.5 4 4z"/>
+              <path d="M9.5 13.5l2.5 2 2.5-2"/>
+            </svg>
+          </div>
+          <h2>选择一个冻结案件快照</h2>
+          <p class="muted">运行离线 Demo 或导入遥测批次后，左侧将显示冻结的调查快照、四层泳道图谱与证据引用。</p>
+        </section>
+      </main>
+
+      <!-- Right Docked Panel: Byte-Exact Evidence Inspector -->
+      <aside class="inspector" aria-labelledby="evidence-label">
+        <div class="inspector-head">
+          <h2 id="evidence-label">字节级证据核对</h2>
+          <span id="insp-ref" class="mono muted small-text">—</span>
+        </div>
+        <div id="evidence" class="evidence-body" aria-live="polite">选择泳道节点、时间线事件或主张引用以核对原始证据。</div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Command Palette Modal -->
+  <div id="cmd-modal" class="cmd-modal" hidden>
+    <div class="cmd-dialog" role="dialog" aria-modal="true" aria-label="快捷命令面板">
+      <div class="cmd-input-row">
+        <input id="cmd-input" type="text" placeholder="搜索已加载案件、切换视图或重播动效…">
+        <button id="cmd-close" type="button" class="ghost-btn small-btn">ESC</button>
+      </div>
+      <div id="cmd-results" class="cmd-results"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>
