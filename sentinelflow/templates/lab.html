@@ -5,31 +5,86 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>$title · SentinelFlow</title>
   <style>
-    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #17332d; background: #f1f6f3; }
-    body { margin: 0; }
-    header { background: #102e26; padding: 1rem max(calc((100% - 48rem) / 2), 1rem); }
-    header a { color: white; font-weight: 650; }
-    main { max-width: 48rem; margin: 2rem auto; padding: 0 1rem 2rem; }
-    h1 { margin: 0 0 1rem; font-size: clamp(1.8rem, 5vw, 2.6rem); }
-    h2 { margin-top: 2rem; }
-    p { line-height: 1.6; }
-    a { color: #07584a; }
-    li { margin-block: .55rem; overflow-wrap: anywhere; }
-    button, .download { box-sizing: border-box; display: inline-block; padding: .65rem .9rem;
-      border: 1px solid #07584a; border-radius: .4rem; font: inherit; font-weight: 650; }
-    button { color: white; background: #07584a; cursor: pointer; }
-    button:hover { background: #103f34; }
-    :focus-visible { outline: 3px solid #914f00; outline-offset: 3px; }
-    .actions, dl { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
-    article, dl div { background: white; padding: 1rem; border: 1px solid #cbdad3; border-radius: .5rem; }
-    article { margin: .75rem 0; }
-    h3 { margin-top: 0; }
-    dl div { flex: 1; min-width: 5rem; }
-    dd { margin: .2rem 0 0; font-size: 1.5rem; font-weight: 650; }
+    :root {
+      color-scheme: dark;
+      --bg: #0D0F12;
+      --surface: #15181E;
+      --fg: #F1F5F9;
+      --muted: #8F98A8;
+      --border: #242934;
+      --fox: #E05A47;
+      --fox-soft: rgba(224, 90, 71, 0.14);
+      --fox-border: rgba(224, 90, 71, 0.38);
+      font-family: "Inter", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--fg); font-size: 14px; line-height: 1.6; }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px max(calc((100% - 54rem) / 2), 16px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--fg); text-decoration: none; font-weight: 700; }
+    .fox-badge {
+      width: 30px; height: 30px; border-radius: 8px;
+      background: var(--fox-soft); border: 1px solid var(--fox-border); color: var(--fox);
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .nav-links { display: flex; align-items: center; gap: 10px; }
+    .nav-btn {
+      color: var(--fg); text-decoration: none; font-size: 12.5px; font-weight: 600;
+      padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg);
+    }
+    .nav-btn:hover { border-color: var(--fox-border); color: var(--fox); }
+    main { max-width: 54rem; margin: 28px auto; padding: 0 16px 40px; }
+    h1 { margin: 0 0 12px; font-size: clamp(22px, 3vw, 28px); letter-spacing: -0.02em; }
+    h2 { margin-top: 28px; font-size: 16px; color: var(--fg); }
+    p { color: var(--muted); }
+    a { color: var(--fox); }
+    ul { padding-left: 18px; }
+    li { margin-block: 8px; overflow-wrap: anywhere; }
+    button, .download {
+      display: inline-block; padding: 8px 14px; border-radius: 8px;
+      font: inherit; font-size: 13px; font-weight: 600; text-decoration: none;
+      border: 1px solid var(--fox-border); background: var(--fox-soft); color: var(--fox);
+    }
+    button { color: #fff; background: var(--fox); border-color: var(--fox); cursor: pointer; }
+    button:hover, .download:hover { opacity: 0.9; }
+    :focus-visible { outline: 2px solid var(--fox); outline-offset: 2px; }
+    .actions, dl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    article, dl div {
+      background: var(--surface); padding: 14px 16px;
+      border: 1px solid var(--border); border-radius: 10px;
+    }
+    article { margin: 14px 0; }
+    article p { color: var(--fg); }
+    h3 { margin-top: 0; font-size: 14px; color: var(--muted); }
+    dl div { flex: 1; min-width: 110px; }
+    dt { font-size: 12px; color: var(--muted); }
+    dd { margin: 4px 0 0; font-size: 22px; font-weight: 700; color: var(--fg); }
   </style>
 </head>
 <body>
-  <header><a href="/lab">SentinelFlow</a></header>
+  <header>
+    <a class="brand" href="/lab/console">
+      <span class="fox-badge" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 4l4 5h8l4-5-1.5 9.5L12 20 5.5 13.5 4 4z"/>
+          <path d="M9.5 13.5l2.5 2 2.5-2"/>
+        </svg>
+      </span>
+      <span>SentinelFlow · 演练实验室</span>
+    </a>
+    <div class="nav-links">
+      <a class="nav-btn" href="/lab">演练列表</a>
+      <a class="nav-btn" href="/lab/console">← 返回调查工作台</a>
+    </div>
+  </header>
   <main><h1>$title</h1>$body</main>
 </body>
 </html>

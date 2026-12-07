@@ -20,6 +20,7 @@ let timelineRequest = 0;
 let loadedCases = [];
 let activeTab = "swimlane";
 let currentGraphModel = null;
+let currentPackageData = null;
 let selectedNodeId = "";
 let replayStep = 1;
 let replayTimer = null;
@@ -362,37 +363,87 @@ function renderSwimlane() {
     svg.append(lbl);
   }
 
-  // Edges (strictly chronological from.step < to.step, smooth growth along replayStep)
+  // Group parallel edges between the same (from, to) pair so they fan out cleanly with zero overlap!
+  const pairGroups = new Map();
+  for (const e of edges) {
+    const k = `${e.from}->${e.to}`;
+    if (!pairGroups.has(k)) pairGroups.set(k, []);
+    pairGroups.get(k).push(e);
+  }
+
+  // Edges (strictly chronological from.step < to.step, progressive draw-in + continuous flow pulse!)
+  let edgeIdx = 0;
   for (const e of edges) {
     const a = byId.get(e.from);
     const b = byId.get(e.to);
     const prog = Math.max(0, Math.min(1, (replayStep - a.step) / Math.max(0.25, b.step - a.step)));
     if (prog <= 0.01) continue;
+
+    const group = pairGroups.get(`${e.from}->${e.to}`) || [e];
+    const gIdx = group.indexOf(e);
+    const spread = gIdx - (group.length - 1) / 2;
+    const anchorOff = spread * 14;
+    const bowOff = spread * 26;
+
     const x1 = a.x + 68;
-    const y1 = a.y;
+    const y1 = a.y + anchorOff;
     const x2 = b.x - 68;
-    const y2 = b.y;
+    const y2 = b.y + anchorOff;
     const cx = (x1 + x2) / 2;
+    const cy1 = y1 + bowOff;
+    const cy2 = y2 + bowOff;
     const color = e.derived ? "#E05A47" : "#6384B8";
-    const pathD = `M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`;
-    const pEl = svgEl("path", {
+    const pathD = `M ${x1} ${y1} C ${cx} ${cy1}, ${cx} ${cy2}, ${x2} ${y2}`;
+
+    const pathAttrs = {
       d: pathD,
       fill: "none",
       stroke: color,
-      "stroke-width": e.derived ? 2 : 1.5,
-      "stroke-dasharray": e.derived ? "5 4" : "none",
+      "stroke-width": e.derived ? 2 : 1.55,
       "stroke-opacity": (0.35 + prog * 0.6).toFixed(2),
-      "marker-end": `url(#${e.derived ? "arr-fox" : "arr-indigo"})`,
-    });
-    svg.append(pEl);
+      "marker-end": prog > 0.88 ? `url(#${e.derived ? "arr-fox" : "arr-indigo"})` : "none",
+    };
+    if (e.derived && prog >= 0.98) {
+      pathAttrs["stroke-dasharray"] = "6 4";
+    } else {
+      pathAttrs.pathLength = "100";
+      pathAttrs["stroke-dasharray"] = "100";
+      pathAttrs["stroke-dashoffset"] = ((1 - prog) * 100).toFixed(1);
+    }
+    svg.append(svgEl("path", pathAttrs));
+
+    // Continuous glowing flow pulse particle along completed arrows
+    if (prog > 0.92) {
+      const pulse = svgEl("circle", { r: 2.7, fill: color, opacity: "0.92" });
+      const anim = svgEl("animateMotion", {
+        dur: `${(1.85 + (edgeIdx % 3) * 0.35).toFixed(2)}s`,
+        repeatCount: "indefinite",
+        path: pathD,
+      });
+      pulse.append(anim);
+      svg.append(pulse);
+    }
 
     if (prog > 0.65) {
       const midX = (x1 + x2) / 2;
-      const midY = (y1 + y2) / 2 - 6;
-      const txt = svgEl("text", { x: midX, y: midY, "text-anchor": "middle", fill: "var(--muted)", "font-size": 9.5, "font-family": "var(--code)" });
+      // Cubic Bezier midpoint at t=0.5: (y1 + 3*cy1 + 3*cy2 + y2) / 8
+      const curveMidY = (y1 + 3 * cy1 + 3 * cy2 + y2) / 8;
+      const labelY = curveMidY + (spread > 0 ? 13 : -7);
+      const pillW = Math.max(46, e.label.length * 6.2 + 12);
+      svg.append(svgEl("rect", {
+        x: midX - pillW / 2,
+        y: labelY - 10,
+        width: pillW,
+        height: 14,
+        rx: 4,
+        fill: "var(--bg)",
+        "fill-opacity": "0.92",
+      }));
+      const txt = svgEl("text", { x: midX, y: labelY, "text-anchor": "middle", fill: "var(--muted)", "font-size": 9.5, "font-family": "var(--code)" });
       txt.textContent = e.label;
       svg.append(txt);
     }
+    edgeIdx++;
   }
 
   // Nodes
@@ -479,6 +530,68 @@ function switchTab(tab) {
   get("panel-swimlane").hidden = tab !== "swimlane";
   get("panel-timeline").hidden = tab !== "timeline";
   get("panel-hypotheses").hidden = tab !== "hypotheses";
+  get("panel-policy").hidden = tab !== "policy";
+}
+
+function renderPolicyAndPackage(pkg) {
+  const actionsBox = get("policy-actions");
+  const metaBox = get("package-meta");
+  const dlBtn = get("btn-download-pkg");
+  const hdrExport = get("btn-export-pkg");
+  currentPackageData = pkg || null;
+  dlBtn.disabled = !pkg;
+  hdrExport.disabled = !pkg;
+
+  if (!pkg) {
+    actionsBox.replaceChildren(element("p", "此快照暂无 Policy 审计轨迹（需先完成冻结快照调查）。", "muted small-text policy-row"));
+    metaBox.replaceChildren();
+    get("policy-meta").textContent = "—";
+    return;
+  }
+
+  const actions = Array.isArray(pkg.actions) ? pkg.actions : [];
+  get("policy-meta").textContent = `${actions.length} actions · LOCKED ✓`;
+  if (!actions.length) {
+    actionsBox.replaceChildren(element("p", "本次调查未记录额外技能动作。", "muted small-text policy-row"));
+  } else {
+    const rows = actions.map((a, idx) => {
+      const dec = String(a.guardrail_decision || "allowed").toLowerCase();
+      const row = element("div", "", dec === "denied" ? "policy-row is-denied" : "policy-row");
+      const left = element("div", "", "policy-left");
+      left.append(
+        element("span", `#${a.step_index ?? idx + 1}`, "mono muted small-text"),
+        element("span", a.skill_name || "skill", "mono policy-skill"),
+        element("span", a.reason ? `· ${a.reason}` : "", "muted small-text"),
+      );
+      const badge = element("span", dec, "policy-badge mono");
+      badge.dataset.decision = dec;
+      row.append(left, badge);
+      return row;
+    });
+    actionsBox.replaceChildren(...rows);
+  }
+
+  metaBox.replaceChildren();
+  addFact(metaBox, "Schema 版本", pkg.schema_version || "—");
+  addFact(metaBox, "Run ID", pkg.run_id ? `${pkg.run_id.slice(0, 14)}…` : "—");
+  addFact(metaBox, "Package SHA-256", pkg.package_sha256 ? `${pkg.package_sha256.slice(0, 16)}…` : "—");
+  if (pkg.budget) {
+    addFact(metaBox, "查询预算使用", `${pkg.budget.used ?? pkg.actions?.length ?? 0} / ${pkg.budget.limit ?? "—"}`);
+  }
+}
+
+function downloadCurrentPackage() {
+  if (!currentPackageData) return;
+  const blob = new Blob([JSON.stringify(currentPackageData, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `sentinelflow-package-${(currentPackageData.case_id || snapshot.slice(0, 8)).replace(/[^a-zA-Z0-9_-]/g, "_")}.json`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast(`已导出可复现调查包 (${currentPackageData.package_sha256?.slice(0, 12) || "JSON"}…)`);
 }
 
 function renderCaseButtons() {
@@ -525,6 +638,7 @@ async function openCase(id) {
   get("report-text").textContent = "";
   get("report-content").hidden = true;
   get("verify-report").disabled = true;
+  renderPolicyAndPackage(null);
 
   try {
     const [data, graphData, tlItems] = await Promise.all([
@@ -645,6 +759,10 @@ async function openCase(id) {
     if (hypNodes.length) get("hypotheses").replaceChildren(...hypNodes);
 
     get("verify-report").disabled = false;
+
+    const pkg = await request(`${api}/${id}/package`).catch(() => null);
+    if (currentView !== view) return;
+    renderPolicyAndPackage(pkg);
   } catch (error) {
     if (currentView === view) showError(error);
   }
@@ -762,32 +880,35 @@ get("verify-report").addEventListener("click", async () => {
   }
 });
 
-// --- Command Palette (⌘K / Ctrl+K) ---
+get("btn-download-pkg").addEventListener("click", downloadCurrentPackage);
+get("btn-export-pkg").addEventListener("click", downloadCurrentPackage);
+
+// --- Case Search Modal (⌘K / Ctrl+K — Strictly Case Search Only) ---
 const cmdModal = get("cmd-modal");
 const cmdInput = get("cmd-input");
 
 function renderCmd(q = "") {
-  const items = [
-    ...loadedCases.map((c) => ({
-      label: `切换案件 · ${c.case_id || c.snapshot_id.slice(0, 8)}`,
-      tag: c.snapshot_id.slice(0, 8),
-      fn: () => openCase(c.snapshot_id),
-    })),
-    { label: "切换视图 · 2D 四层攻击泳道", tag: "Tab", fn: () => switchTab("swimlane") },
-    { label: "切换视图 · UTC 时间线与主张", tag: "Tab", fn: () => switchTab("timeline") },
-    { label: "切换视图 · 竞争假设与报告核验", tag: "Tab", fn: () => switchTab("hypotheses") },
-    { label: "切换深 / 浅色主题", tag: "Theme", fn: () => get("btn-theme").click() },
-    { label: "重播 3D 狐狸入场动画", tag: "Intro", fn: () => playIntroAnimation() },
-  ];
   const lower = q.trim().toLowerCase();
-  const listItems = items.filter((i) => !lower || i.label.toLowerCase().includes(lower) || i.tag.toLowerCase().includes(lower));
-  const nodes = listItems.map((it) => {
+  const matched = loadedCases.filter((c) => {
+    const cid = (c.case_id || "").toLowerCase();
+    const sid = (c.snapshot_id || "").toLowerCase();
+    return !lower || cid.includes(lower) || sid.includes(lower);
+  });
+  if (!matched.length) {
+    get("cmd-results").replaceChildren(element("p", "未找到匹配的案件快照。", "muted small-text policy-row"));
+    return;
+  }
+  const nodes = matched.map((c) => {
     const btn = element("button", "", "cmd-item");
     btn.type = "button";
-    btn.append(element("span", it.label), element("span", it.tag, "mono muted small-text"));
+    const statusLabel = c.snapshot_status === "frozen" ? "已冻结" : c.snapshot_status;
+    btn.append(
+      element("span", c.case_id || "未命名案件快照"),
+      element("span", `${c.snapshot_id.slice(0, 8)} · ${statusLabel} · gaps:${c.gap_count}`, "mono muted small-text"),
+    );
     btn.addEventListener("click", () => {
       cmdModal.hidden = true;
-      it.fn();
+      openCase(c.snapshot_id);
     });
     return btn;
   });

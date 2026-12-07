@@ -595,6 +595,41 @@ tr:last-child td { border-bottom: 0; }
   overflow-y: auto;
 }
 
+/* --- Policy & Guardrails Trace + Package Manifest --- */
+.policy-list { display: flex; flex-direction: column; }
+.policy-row {
+  padding: 10px 15px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.policy-row:last-child { border-bottom: 0; }
+.policy-row.is-denied {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(224, 90, 71, 0.12) 0px,
+    rgba(224, 90, 71, 0.12) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+}
+.policy-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.policy-skill { font-weight: 650; }
+.policy-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  text-transform: uppercase;
+}
+.policy-badge[data-decision="allowed"] { background: var(--sage-soft); color: var(--sage); border: 1px solid var(--sage-border); }
+.policy-badge[data-decision="denied"] { background: var(--fox-soft); color: var(--fox); border: 1px solid var(--fox-border); }
+.pkg-grid { padding: 14px 15px; border-top: 0; }
+
 /* --- Right Inspector --- */
 .inspector {
   border-left: 1px solid var(--border);

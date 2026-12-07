@@ -40,7 +40,7 @@
       </div>
 
       <button id="cmd-open" type="button" class="cmd-trigger">
-        <span>搜索案件、切换视图或重播动效…</span>
+        <span>搜索案件名称或快照 ID…</span>
         <kbd class="mono">⌘K</kbd>
       </button>
 
@@ -48,6 +48,7 @@
         <button id="btn-replay-intro" type="button" class="ghost-btn" title="重播狐狸入场动画">↺ 入场动画</button>
         <button id="btn-theme" type="button" class="ghost-btn" title="切换深浅色主题">浅色</button>
         <button id="reload" type="button" class="ghost-btn">刷新案件</button>
+        <button id="btn-export-pkg" type="button" class="primary-btn" disabled>导出调查包</button>
         <span class="mode-pill"><span class="mode-dot"></span>受控 · 只读</span>
         <a href="/lab" class="lab-link">演练实验室 <span aria-hidden="true">↗</span></a>
       </div>
@@ -104,6 +105,7 @@
               <button type="button" role="tab" class="tab-btn is-active" data-tab="swimlane" aria-selected="true">2D 四层攻击泳道</button>
               <button type="button" role="tab" class="tab-btn" data-tab="timeline" aria-selected="false">UTC 时间线与主张</button>
               <button type="button" role="tab" class="tab-btn" data-tab="hypotheses" aria-selected="false">竞争假设与报告核验</button>
+              <button type="button" role="tab" class="tab-btn" data-tab="policy" aria-selected="false">Policy 轨迹与调查包</button>
             </div>
             <span id="tab-meta" class="mono muted tab-meta"></span>
           </div>
@@ -188,6 +190,25 @@
               </div>
             </div>
           </section>
+
+          <!-- Tab 4: Append-Only Policy & Guardrails Trace + Reproducible Package -->
+          <section id="panel-policy" class="tab-panel" role="tabpanel" hidden>
+            <div class="card">
+              <div class="card-head">
+                <h2>Policy 决策与 Guardrails 审计轨迹 (Append-Only)</h2>
+                <span id="policy-meta" class="mono small-text sage-text">LOCKED ✓</span>
+              </div>
+              <div id="policy-actions" class="policy-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>可复现调查包 (Package Manifest)</h2>
+                <button id="btn-download-pkg" class="primary-btn small-btn" type="button" disabled>下载 package.json</button>
+              </div>
+              <dl id="package-meta" class="facts-grid pkg-grid"></dl>
+            </div>
+          </section>
         </div>
 
         <section id="empty" class="card empty-state">
@@ -213,11 +234,11 @@
     </div>
   </div>
 
-  <!-- Command Palette Modal -->
+  <!-- Case Search Modal -->
   <div id="cmd-modal" class="cmd-modal" hidden>
-    <div class="cmd-dialog" role="dialog" aria-modal="true" aria-label="快捷命令面板">
+    <div class="cmd-dialog" role="dialog" aria-modal="true" aria-label="搜索案件快照">
       <div class="cmd-input-row">
-        <input id="cmd-input" type="text" placeholder="搜索已加载案件、切换视图或重播动效…">
+        <input id="cmd-input" type="text" placeholder="搜索案件名称（case_id）或快照 ID…">
         <button id="cmd-close" type="button" class="ghost-btn small-btn">ESC</button>
       </div>
       <div id="cmd-results" class="cmd-results"></div>

@@ -150,7 +150,11 @@ def create_app(url: str | None = None) -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     def home():
-        return RedirectResponse("/lab", status_code=303)
+        return RedirectResponse("/analyst", status_code=303)
+
+    @app.get("/lab/console", include_in_schema=False)
+    def lab_back_to_console():
+        return RedirectResponse("/analyst", status_code=303)
 
     @app.get("/lab", response_class=HTMLResponse)
     def lab_home(session: Database):
