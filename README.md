@@ -61,7 +61,7 @@ python -m sentinelflow.cli verify-package investigation.json --report investigat
 |---|---|---|
 | **Phase 1（v0.1.0 / v0.1.1）** | 已完成（底座冻结） | 契约优先数据模型、PSL 离线演练、Wazuh/PSL 导入、字节级证据目录与核验、来源身份注册、不可变快照、受控只读调查 API、20 案流水线基准 |
 | **Phase 2（v0.2.0）** | 工程验收通过，待发布 | 多源证据调查、竞争假设、充分性门控、H1–H3 消融、可验证报告和离线规则重放。 [结项报告](docs/phase-2-closeout-report.md) |
-| **Phase 3（研究扩展）** | 数据准备与方案规划 | 已有 [LANL 身份调查样本](fixtures/benchmark/v0.3/lanl-identity/README.md)。后续扩充端点、身份和网络调查，采集专家轨迹，满足准入条件后再开展训练实验。 |
+| **Phase 3（研究扩展）** | 数据准备与方案规划 | 已接入 [LANL 身份调查](fixtures/benchmark/v0.3/lanl-identity/README.md) 和 [Reasoner 规划接口](docs/reasoner-interface.md)。后续扩充端点、身份和网络调查，采集专家轨迹，满足准入条件后再开展训练实验。 |
 
 ## Windows 本地部署
 

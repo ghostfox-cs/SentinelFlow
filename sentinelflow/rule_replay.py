@@ -7,7 +7,7 @@ from tempfile import NamedTemporaryFile
 from uuid import UUID
 
 from sentinelflow.contracts import validate_event
-from sentinelflow.hypotheses import RULESET_VERSION
+from sentinelflow.hypotheses import ruleset_for_snapshot
 from sentinelflow.packages import _verify_package, export_investigation_package
 from sentinelflow.policy import (
     LEGACY_REPLAY_POLICY_VERSION, POLICY_VERSION, investigation_evidence_scope, timeline_signals,
@@ -180,7 +180,7 @@ def replay_investigation_bundle(
         policy_version = versions["policy_version"]
         if (
             policy_version not in (POLICY_VERSION, LEGACY_REPLAY_POLICY_VERSION)
-            or versions["ruleset_version"] != RULESET_VERSION
+            or versions["ruleset_version"] != ruleset_for_snapshot(package["snapshot"])
         ):
             raise ValueError("Replay requires the policy and ruleset versions recorded in the package")
         options = {key: inputs[key] for key in RULE_OPTIONS}

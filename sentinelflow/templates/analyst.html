@@ -81,6 +81,7 @@
               </div>
               <div id="snapshot-meta" class="snapshot-meta mono muted"></div>
             </div>
+            <div id="identity-observation" class="claim-refs" hidden></div>
             <dl id="facts" class="facts-grid"></dl>
             <div id="gaps" class="gap-banner gap-hatch mono" hidden></div>
             <div class="case-actions">
@@ -110,7 +111,7 @@
                   <div class="muted small-text">拖动画布平移，滚动缩放。选择节点或连线查看其证据。</div>
                 </div>
                 <div class="legend-row">
-                  <span class="legend-item"><i class="dot dot-fox"></i>高危 / 告警</span>
+                  <span class="legend-item"><i class="dot dot-fox"></i>当前选中节点</span>
                   <span class="legend-item"><i class="dot dot-indigo"></i>实体 / 佐证</span>
                   <span class="legend-item"><i class="dot dot-amber"></i>待核实 / 缺口</span>
                 </div>
@@ -150,7 +151,7 @@
           <section id="panel-timeline" class="tab-panel" role="tabpanel" hidden>
             <div class="card">
               <div class="card-head">
-                <h2>事件时间线 <span class="mono muted small-text">UTC</span></h2>
+                <h2>事件时间线 <span id="timeline-clock" class="mono muted small-text">UTC</span></h2>
                 <div class="pagination">
                   <button id="previous" class="ghost-btn small-btn" type="button">上一页</button>
                   <button id="next" class="ghost-btn small-btn" type="button">下一页</button>
@@ -160,7 +161,7 @@
                 <table>
                   <thead>
                     <tr>
-                      <th scope="col">发生时间 (UTC)</th>
+                      <th scope="col">发生时间</th>
                       <th scope="col">事件类型</th>
                       <th scope="col">来源</th>
                       <th scope="col">证据引用</th>
@@ -279,9 +280,19 @@
         <input id="intake-name" maxlength="120" required autofocus placeholder="例如：可疑邮件举报演练">
         <label for="intake-module">调查模块</label>
         <select id="intake-module" required></select>
+        <div id="intake-exercise">
         <label for="intake-source">数据来源</label>
         <select id="intake-source" aria-describedby="intake-source-hint"></select>
         <p id="intake-source-hint" class="muted small-text"></p>
+        </div>
+        <div id="intake-lanl" hidden>
+          <label for="lanl-file">LANL 认证 JSONL</label>
+          <input id="lanl-file" type="file" accept=".jsonl,.ndjson,application/x-ndjson">
+          <label for="lanl-account">源账号</label><input id="lanl-account" maxlength="256" placeholder="U748@DOM1">
+          <label for="lanl-source-host">源主机</label><input id="lanl-source-host" maxlength="256" placeholder="C17693">
+          <label for="lanl-destination-host">目标主机</label><input id="lanl-destination-host" maxlength="256" placeholder="C728">
+          <label for="lanl-second">数据集相对秒</label><input id="lanl-second" type="number" min="0" step="1" placeholder="151648">
+        </div>
       </fieldset>
       <p id="intake-status" class="intake-status" role="status" hidden></p>
       <button id="submit-intake" type="submit" class="primary-btn">提交并开始调查</button>

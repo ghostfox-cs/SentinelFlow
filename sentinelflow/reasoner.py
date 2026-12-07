@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import re
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -11,9 +12,9 @@ from sqlalchemy.orm import Session
 
 from sentinelflow.graph import graph_snapshot
 from sentinelflow.hypotheses import (
-    RULESET_VERSION,
     CitationVerifier,
     evaluate_hypotheses_and_sufficiency,
+    ruleset_for_snapshot,
 )
 from sentinelflow.models import Claim, ClaimEvidenceLink, Hypothesis, InvestigationAction, InvestigationRun
 from sentinelflow.policy import (
@@ -27,6 +28,7 @@ from sentinelflow.policy import (
     execute_readonly_skill,
     verify_investigation_evidence,
 )
+from sentinelflow.planner import InvestigationPlanner, build_context, step_request
 from sentinelflow.serialization import timestamp
 from sentinelflow.snapshots import SnapshotIntegrityError, require_frozen_snapshot, timeline_rows
 
@@ -91,6 +93,7 @@ def run_investigation(
     *,
     budget_limit: int = 8,
     reasoner: InvestigationReasoner | None = None,
+    planner: InvestigationPlanner | None = None,
     use_graph: bool = True,
     use_competing_hypotheses: bool = True,
     use_sufficiency_gate: bool = True,
@@ -104,21 +107,26 @@ def run_investigation(
     require_frozen_snapshot(snapshot)
     timeline = [details for _, details in timeline_rows(session, snapshot_id)]
     observations = verify_investigation_evidence(session, snapshot, timeline)
+    if planner is not None and reasoner is not None:
+        raise ValueError("Choose either a legacy reasoner or a versioned planner")
+    if planner is not None and (not isinstance(planner.planner_id, str)
+                                or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", planner.planner_id)):
+        raise ValueError("Planner ID must be a stable, bounded identifier")
     active_reasoner = reasoner or DeterministicRuleReasoner(fixed_order=fixed_order, use_graph=use_graph)
     run_id, created_at = uuid4(), datetime.now(UTC)
     run = evaluate_investigation(
         snapshot, timeline, observations,
         run_id=run_id, created_at=created_at, budget_limit=budget_limit, active_reasoner=active_reasoner,
         use_graph=use_graph, use_competing_hypotheses=use_competing_hypotheses,
-        use_sufficiency_gate=use_sufficiency_gate, capture_replay=capture_replay,
+        use_sufficiency_gate=use_sufficiency_gate, capture_replay=capture_replay, planner=planner,
     )
     session.add(InvestigationRun(
         id=run_id,
         snapshot_id=snapshot_id,
         case_id=snapshot.get("case_id"),
         policy_version=POLICY_VERSION,
-        ruleset_version=RULESET_VERSION,
-        reasoner_id=active_reasoner.reasoner_id,
+        ruleset_version=run["ruleset_version"],
+        reasoner_id=run["reasoner_id"],
         budget_limit=budget_limit,
         budget_used=run["budget_used"],
         status=run["status"],
@@ -189,6 +197,7 @@ def evaluate_investigation(
     use_sufficiency_gate: bool,
     capture_replay: bool = False,
     legacy_replay: bool = False,
+    planner: InvestigationPlanner | None = None,
 ) -> dict:
     """Execute the same bounded rule investigation online and during offline replay."""
     snapshot_id = UUID(snapshot["snapshot_id"])
@@ -196,9 +205,9 @@ def evaluate_investigation(
     verified_payloads = observations.pop("verified_payloads")
     verified_conflict_pairs = observations.pop("verified_conflict_pairs")
     verifier = CitationVerifier.from_snapshot(snapshot, timeline, observations["evidence_integrity"])
-    built_in_policy = type(active_reasoner) is DeterministicRuleReasoner
+    built_in_policy = planner is None and type(active_reasoner) is DeterministicRuleReasoner
     trusted_trace = built_in_policy or legacy_replay
-    if capture_replay and (legacy_replay or not (built_in_policy or type(active_reasoner) is RecordedMockReasoner)):
+    if capture_replay and (legacy_replay or not (built_in_policy or planner is not None or type(active_reasoner) is RecordedMockReasoner)):
         raise ValueError("Replay capture requires a built-in rule or recorded mock reasoner")
     guardrail_type = LegacyReplayGuardrails if legacy_replay else SecurityGuardrails
     guardrails = guardrail_type(allowed_snapshot_id=snapshot_id, budget_limit=budget_limit)
@@ -220,10 +229,15 @@ def evaluate_investigation(
 
     while True:
         remaining = budget_limit - budget_used
-        request = active_reasoner.select_next(reasoner_snapshot, executed.copy(), reasoner_observations, remaining)
+        if planner is None:
+            request = active_reasoner.select_next(reasoner_snapshot, executed.copy(), reasoner_observations, remaining)
+        else:
+            context = build_context(snapshot, timeline, verifier.verified_refs, action_records, remaining)
+            choice = planner.plan(context)
+            request = None if choice is None else step_request(choice, snapshot_id)
         if request is None:
             break
-        if capture_replay and type(active_reasoner) is RecordedMockReasoner:
+        if capture_replay and (planner is not None or type(active_reasoner) is RecordedMockReasoner):
             requests.append(guardrails.replay_request(request))
         step_index += 1
         decision, guard_reason = guardrails.check(request, budget_used=budget_used)
@@ -252,7 +266,7 @@ def evaluate_investigation(
         if step_index >= 16:
             break
 
-    extra_claims = active_reasoner.propose_extra_claims(reasoner_snapshot, reasoner_observations)
+    extra_claims = active_reasoner.propose_extra_claims(reasoner_snapshot, reasoner_observations) if planner is None else []
     observations.update(observations["security_signals"])
     hypotheses, claims, sufficiency, rejected_claims = evaluate_hypotheses_and_sufficiency(
         run_id=run_id,
@@ -273,8 +287,8 @@ def evaluate_investigation(
         "snapshot_id": str(snapshot_id),
         "case_id": snapshot.get("case_id"),
         "policy_version": LEGACY_REPLAY_POLICY_VERSION if legacy_replay else POLICY_VERSION,
-        "ruleset_version": RULESET_VERSION,
-        "reasoner_id": active_reasoner.reasoner_id,
+        "ruleset_version": ruleset_for_snapshot(snapshot),
+        "reasoner_id": planner.planner_id if planner is not None else active_reasoner.reasoner_id,
         "budget_limit": budget_limit,
         "budget_used": budget_used,
         "status": "handed_off" if sufficiency["verdict"] == "needs_verification" else "completed",

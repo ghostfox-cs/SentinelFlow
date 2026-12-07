@@ -3,7 +3,7 @@
 import json
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
 from itertools import pairwise
@@ -14,6 +14,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from sqlalchemy.orm import Session
 
 from sentinelflow.evidence import CanonicalIntegrityError, EvidenceIntegrityError, batch_origins, verified_source_bytes
+from sentinelflow.lanl import CONNECTOR as LANL_CONNECTOR, IdentityTarget
 from sentinelflow.models import SourceImportBatch
 
 REVIEW_WINDOW = timedelta(seconds=60)
@@ -42,6 +43,32 @@ class Scenario:
 
 
 @dataclass(frozen=True)
+class LanlScenario:
+    case_id: str
+    input_name: str
+    target: IdentityTarget
+    raw: bytes
+
+    @property
+    def digest(self) -> str:
+        return sha256(self.raw).hexdigest()
+
+    @property
+    def evidence_ref(self) -> str:
+        return f"scenario:sha256:{self.digest}"
+
+
+def scenario_summary(scenario: Scenario | LanlScenario | None):
+    if scenario is None:
+        return None
+    summary = {"case_id": scenario.case_id, "input_name": scenario.input_name,
+               "evidence_ref": scenario.evidence_ref, "sha256": scenario.digest}
+    if isinstance(scenario, LanlScenario):
+        summary["identity_target"] = asdict(scenario.target)
+    return summary
+
+
+@dataclass(frozen=True)
 class Observation:
     entity_type: str
     native_id: str
@@ -51,13 +78,20 @@ class Observation:
     transport: tuple[str, int] | None = None
 
 
-def read_scenario(path: Path) -> Scenario:
+def read_scenario(path: Path) -> Scenario | LanlScenario:
     return parse_scenario(path.read_bytes(), path.name)
 
 
-def parse_scenario(raw: bytes, input_name: str) -> Scenario:
+def parse_scenario(raw: bytes, input_name: str) -> Scenario | LanlScenario:
+    payload = None
     try:
         payload = json.loads(raw)
+        if isinstance(payload, dict) and payload.get("kind") == "lanl_identity":
+            case_id = payload["case_id"]
+            if (set(payload) != {"kind", "case_id", "target"} or not isinstance(case_id, str)
+                    or not case_id.strip() or len(case_id) > 120 or not case_id.isprintable()):
+                raise ValueError("Invalid LANL case ID or scenario fields")
+            return LanlScenario(case_id, input_name, IdentityTarget.parse(payload["target"]), raw)
         link = payload["message_link"]
         case_id, message_id = payload["case_id"], link["message_id"]
         link_id, url = link["tracking_token_id"], link["url"]
@@ -72,6 +106,8 @@ def parse_scenario(raw: bytes, input_name: str) -> Scenario:
         # Accessing the port also validates a numeric authority port, when supplied.
         _ = parsed.port
     except (KeyError, TypeError, ValueError, RecursionError) as error:
+        if isinstance(payload, dict) and payload.get("kind") == "lanl_identity":
+            raise ScenarioError("Invalid scoped LANL identity scenario") from error
         raise ScenarioError("Scenario requires a case ID, a message ID, a link reference and a valid HTTP(S) URL") from error
     assignment = payload.get("assignment")
     return Scenario(
@@ -273,7 +309,7 @@ def _review_nearby_events(timeline: list[tuple[datetime, str, str, str]], review
 
 
 def resolve_entities(
-    session: Session, batch_ids: list[UUID], scenario: Scenario | None = None,
+    session: Session, batch_ids: list[UUID], scenario: Scenario | LanlScenario | None = None,
 ) -> dict | None:
     batches = [session.get(SourceImportBatch, batch_id) for batch_id in sorted(set(batch_ids))]
     if any(batch is None for batch in batches):
@@ -315,6 +351,10 @@ def resolve_entities(
                 },
                 "entities": [],
             }
+            if batch.connector == LANL_CONNECTOR:
+                event["dataset_second"] = attributes["dataset_second"]
+                event["source_line"] = attributes["source_line"]
+                event["matches_identity_target"] = isinstance(scenario, LanlScenario) and scenario.target.matches(attributes)
             events.append(event)
 
             if batch.connector == "psl":
@@ -329,6 +369,13 @@ def resolve_entities(
                         "event_ids": [event_id],
                         "evidence_refs": [event["source_evidence"]["evidence_ref"]],
                     })
+            elif batch.connector == LANL_CONNECTOR:
+                observations = [
+                    Observation(kind, attributes[field], scope, field)
+                    for kind, field in (("user", "source_user"), ("user", "destination_user"),
+                                        ("host", "source_host"), ("host", "destination_host"))
+                    if attributes[field] is not None
+                ]
             elif batch.connector == "network_sensor":
                 observations = [
                     Observation("ip", attributes[f"{side}_ip"], scope, side,
@@ -353,7 +400,7 @@ def resolve_entities(
                         "port": port,
                     })
                 if (
-                    scenario and observation.entity_type == "email"
+                    isinstance(scenario, Scenario) and observation.entity_type == "email"
                     and observation.native_id == scenario.message_id
                     and attributes.get("tracking_token_id") == scenario.tracking_token_id
                 ):
@@ -365,7 +412,7 @@ def resolve_entities(
                     event["source_evidence"]["evidence_ref"],
                 ))
 
-    if scenario:
+    if isinstance(scenario, Scenario):
         _scenario_observations(scenario, matches, entities, review)
     _review_collisions(entities, review)
     _review_nearby_events(timeline, review)
@@ -375,12 +422,7 @@ def resolve_entities(
             entity[name] = sorted(entity[name])
     return {
         "batch_ids": [str(batch.id) for batch in batches],
-        "scenario": {
-            "case_id": scenario.case_id,
-            "input_name": scenario.input_name,
-            "evidence_ref": scenario.evidence_ref,
-            "sha256": scenario.digest,
-        } if scenario else None,
+        "scenario": scenario_summary(scenario),
         "entities": sorted(entities.values(), key=lambda entity: entity["entity_id"]),
         "events": events,
         "network_endpoints": endpoints,

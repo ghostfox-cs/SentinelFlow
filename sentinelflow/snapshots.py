@@ -34,6 +34,8 @@ def code_revision():
 
 def _timeline_key(item):
     occurred_at = item["occurred_at"]
+    if "dataset_second" in item:
+        return (True, f"{item['dataset_second']:019}", f"{item['source_line']:019}", item["event_id"])
     if occurred_at is None:
         return (True, "", "", item["event_id"])
     second, _, fraction = occurred_at.removesuffix("Z").partition(".")
@@ -75,19 +77,22 @@ def build_snapshot_inputs(session: Session, graph, batch_ids, previous, resolved
             continue
         event_id = str(event.id)
         canonical_digests[event_id] = event.canonical_payload_sha256
-        timeline.append({
+        row = {
             "event_id": event_id, "event_type": event.payload["event_type"],
             "occurred_at": event.payload["time"]["event_time"], "source_type": event.payload["source"]["source_type"],
             "entity_ids": by_event.get(event_id, []),
             "evidence_ref": f"{event.origin_batch_id}:{event.origin_line_number}",
             "evidence_status_at_build": "verified" if event_id in by_event else "unverified",
-        })
+        }
+        if event.payload["event_type"] == "auth.lanl_observed":
+            row.update({key: event.payload["attributes"][key] for key in ("dataset_second", "source_line")})
+        timeline.append(row)
     timeline.sort(key=_timeline_key)
     for batch in batches:
         if any(binding.get("status") == "pending" for binding in batch.source_bindings or []):
             graph["review"].append({"reason": "historical_source_identity_pending", "batch_id": str(batch.id)})
     parser_versions = {"psl": "1.0.0", "wazuh": "1.0.0"}
-    for connector in ("network_sensor", "botsv3"):
+    for connector in ("network_sensor", "botsv3", "lanl_auth"):
         if any(batch.connector == connector for batch in batches):
             parser_versions[connector] = "1.0.0"
     manifest = {

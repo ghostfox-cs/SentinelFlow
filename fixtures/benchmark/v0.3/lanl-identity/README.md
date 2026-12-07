@@ -22,6 +22,18 @@ The output contains 240 authentication rows at that second from the reviewed chr
 
 ## Contract and review
 
-The v1 canonical envelope already provides the `authentication` category and an event outcome. A LANL adapter would need to preserve both host roles, the account, and the dataset-relative second. The absolute occurrence time is unavailable and can use the contract's `unknown` time quality. The v0.2 runner has an OTRF-specific path for real slices. A LANL adapter and runner integration remain open for the core engine owner.
+Use [scenario.json](scenario.json) as the input scope for the investigation. It contains no verdict, expected evidence row, or red-team label. The connector retains the file's source line, both account and host roles, authentication attributes, and dataset-relative second. Absolute event time remains unknown.
+
+```shell
+python -m alembic upgrade head
+python -m sentinelflow.cli ingest-lanl_auth fixtures/benchmark/v0.3/lanl-identity/auth.jsonl
+python -m sentinelflow.cli build-graph <batch_id> --scenario fixtures/benchmark/v0.3/lanl-identity/scenario.json
+python -m sentinelflow.cli investigate <snapshot_id> --replay-bundle-out lanl.replay.json
+python -m sentinelflow.cli replay-package lanl.replay.json
+```
+
+In local Analyst Console, choose **LANL 身份调查** in **新建案件** and upload `auth.jsonl`. Enter `U748@DOM1`, `C17693`, `C728` and `151648`. The upload accepts up to 4 MiB including the scope, with at most 2,000 rows. The server rolls back the case if any row fails validation or duplicates another original source line in the upload.
+
+The expected `supported` label applies to the scoped network logon hypothesis. The account compromise decision remains `needs_verification`. Keep the red-team label as external evaluation metadata and preserve the existing pending human sign-off status.
 
 For independent review, reproduce the slice, compare the cited authentication row with red-team line `3`, and check that the verdict addresses the observed logon. Record the reviewer and sign-off before counting the case toward the formal benchmark.

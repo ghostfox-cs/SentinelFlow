@@ -1,0 +1,10 @@
+{
+  "kind": "lanl_identity",
+  "case_id": "lanl_identity_network_logon_001",
+  "target": {
+    "dataset_second": 151648,
+    "account": "U748@DOM1",
+    "source_host": "C17693",
+    "destination_host": "C728"
+  }
+}

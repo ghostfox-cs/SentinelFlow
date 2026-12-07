@@ -808,3 +808,6 @@ tr:last-child td { border-bottom: 0; }
 .graph-relations { flex-basis: 100%; margin: 0; padding-left: 18px; }
 .graph-relations li { margin: 4px 0; }
 .graph-relations li > * { margin-right: 6px; }
+
+#intake-lanl, #intake-exercise { display: grid; gap: 8px; min-width: 0; }
+#intake-lanl input { min-width: 0; max-width: 100%; }

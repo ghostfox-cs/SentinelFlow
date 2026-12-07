@@ -9,9 +9,11 @@ from datetime import datetime, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sentinelflow.contracts import validate_event
+from sentinelflow.lanl import CONNECTOR as LANL_CONNECTOR, IdentityTarget
 from sentinelflow.serialization import json_line
 
 RULESET_VERSION = "1.3.0"
+IDENTITY_RULESET_VERSION = "1.4.0"
 SCHEMA_VERSION = "1.0.0"
 
 BLOCKING_GAP_REASONS = frozenset({
@@ -249,6 +251,94 @@ def _endpoint_alert_chain(snapshot: dict, payloads: dict, verified_refs: frozens
     return set()
 
 
+def ruleset_for_snapshot(snapshot: dict) -> str:
+    target = (snapshot.get("scenario") or {}).get("identity_target")
+    connectors = {item["connector"] for item in snapshot.get("input_manifest", {}).get("batches", [])}
+    return IDENTITY_RULESET_VERSION if target is not None or connectors == {LANL_CONNECTOR} else RULESET_VERSION
+
+
+def _evaluate_identity(run_id, snapshot, timeline, verifier, observations, payloads, conflict_pairs):
+    scenario = snapshot.get("scenario") or {}
+    target_data = scenario.get("identity_target")
+    target = IdentityTarget.parse(target_data) if target_data and scenario["evidence_ref"] in verifier.verified_refs else None
+    gaps = {"identity_independent_corroboration_unavailable"}
+    recommendations = ["Obtain independently sourced identity or destination-host session telemetry for the same login."]
+    if target is None:
+        gaps.add("identity_target_not_supplied" if not target_data else "scenario_evidence_unavailable")
+        recommendations.append("Supply or recover the scoped account, source host, destination host and dataset-relative second.")
+    if any(value != "verified" for value in observations["evidence_integrity"].values()):
+        gaps.add("live_source_integrity_unverified")
+        recommendations.append("Recover original source bytes and verify the evidence integrity before re-running.")
+    if conflict_pairs or observations.get("conflict_evidence_refs"):
+        gaps.add("identity_conflicting_source_records")
+        recommendations.append("Reconcile conflicting records that claim the same LANL source line.")
+
+    matches = sorted(
+        ((ref, payload) for ref, payload in payloads.items()
+         if target is not None and ref in verifier.verified_refs
+         and payload["event_type"] == "auth.lanl_observed" and target.matches(payload["attributes"])),
+        key=lambda item: item[1]["attributes"]["source_line"],
+    )
+    success = next(((ref, item) for ref, item in matches if item["event_outcome"] == "success"), None)
+    if target is not None and success is None:
+        gaps.add("identity_target_success_unobserved")
+        recommendations.append("Expand the authentication slice for the selected account, host pair and relative time.")
+
+    snapshot_id = str(snapshot["snapshot_id"])
+    observed_kind = "identity_network_logon"
+    compromise_kind = "account_compromise"
+    ids = {kind: str(_det_uuid("hypothesis", [str(run_id), kind])) for kind in (observed_kind, compromise_kind)}
+    claims = []
+    if success:
+        ref, payload = success
+        line = payload["attributes"]["source_line"]
+        refs = sorted([ref, scenario["evidence_ref"]])
+        claim = {
+            "schema_version": SCHEMA_VERSION, "claim_id": str(_det_uuid("claim", [str(run_id), observed_kind, refs])),
+            "run_id": str(run_id), "snapshot_id": snapshot_id, "hypothesis_id": ids[observed_kind],
+            "claim_type": "supporting", "basis": "direct_observation",
+            "statement": f"LANL authentication source line {line} records a successful network logon matching the scoped account, host direction and dataset-relative second.",
+            "evidence_refs": refs, "derivation": None,
+        }
+        verifier.verify_claim(claim)
+        claims.append(claim)
+
+    hypotheses = []
+    for kind in (observed_kind, compromise_kind):
+        observed = kind == observed_kind
+        item = {
+            "schema_version": SCHEMA_VERSION, "hypothesis_id": ids[kind], "run_id": str(run_id), "snapshot_id": snapshot_id,
+            "kind": kind, "status": "supported" if observed and success else "inconclusive", "revision": 1,
+            "summary": ("Verified source records contain the targeted successful network logon." if success
+                        else "The available scoped evidence does not establish the targeted successful network logon.")
+                       if observed else "The authenticity and authorization of the login remain unresolved.",
+            "expected_observations": ["Scoped successful network logon"] if observed else ["Independent identity or host session evidence"],
+            "open_questions": [] if observed and success else ["Is there corroborating evidence within the selected scope?"],
+            "claim_ids": [claim["claim_id"] for claim in claims] if observed else [],
+            "withdrawal_reason": None,
+        }
+        validate_event("hypothesis", item)
+        hypotheses.append(item)
+    times = [item["occurred_at"] for item in timeline if item.get("occurred_at")]
+    sufficiency = {
+        "schema_version": SCHEMA_VERSION, "run_id": str(run_id), "snapshot_id": snapshot_id,
+        "verdict": "needs_verification", "target_hypothesis_kind": compromise_kind,
+        "observed_scope": {
+            "connectors_present": sorted({item["connector"] for item in snapshot["input_manifest"]["batches"]}),
+            "connectors_missing": [], "event_count": len(timeline),
+            "earliest_utc": times[0] if times else None, "latest_utc": times[-1] if times else None,
+        },
+        "checklist": {
+            "key_facts_grounded": success is not None, "source_coverage_complete": False,
+            "independent_corroboration": False, "no_unresolved_conflicts": "identity_conflicting_source_records" not in gaps,
+        },
+        "blocking_gaps": sorted(gaps), "recommended_evidence": recommendations,
+        "supporting_claim_ids": [], "refuting_claim_ids": [],
+    }
+    validate_event("sufficiency", sufficiency)
+    return hypotheses, claims, sufficiency, []
+
+
 def evaluate_hypotheses_and_sufficiency(
     *,
     run_id: UUID,
@@ -264,6 +354,9 @@ def evaluate_hypotheses_and_sufficiency(
     use_sufficiency_gate: bool = True,
 ) -> tuple[list[dict], list[dict], dict, list[str]]:
     """Build grounded claims, update competing hypotheses, and run the sufficiency gate."""
+    if ruleset_for_snapshot(snapshot) == IDENTITY_RULESET_VERSION:
+        return _evaluate_identity(run_id, snapshot, timeline, verifier, observations,
+                                  verified_payloads, verified_conflict_pairs)
     snapshot_id = str(snapshot["snapshot_id"])
     edges = [
         edge for edge in snapshot["edges"] if edge["evidence_refs"]

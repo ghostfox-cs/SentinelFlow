@@ -10,6 +10,10 @@ const refs = /^(?:[0-9a-f-]+:[1-9][0-9]*|scenario:sha256:[0-9a-f]{64})$/;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const query = () => new URLSearchParams(location.search);
 const gapLabels = {
+  identity_target_not_supplied: "缺少 LANL 身份调查范围",
+  identity_target_success_unobserved: "所选切片中未找到匹配的成功登录",
+  identity_independent_corroboration_unavailable: "缺少独立的身份或主机会话佐证",
+  identity_conflicting_source_records: "LANL 来源行存在冲突",
   smtp_acceptance_unobserved: "缺少邮件服务器接收记录（SMTP）",
   independent_corroboration_unobserved: "缺少独立来源佐证",
   scoped_investigation_chain_unverified: "邮件、身份与终端事件的关联待核实",
@@ -72,11 +76,12 @@ function notice(text = "") {
 
 async function request(path, payload) {
   const headers = token ? { Authorization: `Bearer ${token}` } : {};
-  if (payload) headers["Content-Type"] = "application/json";
+  const ndjson = payload instanceof Blob;
+  if (payload) headers["Content-Type"] = ndjson ? "application/x-ndjson" : "application/json";
   const response = await fetch(path, {
     headers,
     method: payload ? "POST" : "GET",
-    body: payload ? JSON.stringify(payload) : undefined,
+    body: ndjson ? payload : payload ? JSON.stringify(payload) : undefined,
     credentials: "same-origin",
     cache: "no-store",
     redirect: "error",
@@ -92,8 +97,12 @@ async function request(path, payload) {
       503: "服务暂时不可用，请稍后重试。",
     };
     const body = await response.json().catch(() => ({}));
-    const detail = {
+    const quality = body.detail?.code === "lanl_import_incomplete" ? body.detail : null;
+    const detail = quality ? `导入未保存。接收 ${quality.accepted} · 重复 ${quality.duplicate} · 冲突 ${quality.conflict} · 拒收 ${quality.rejected}` : {
       "Investigation run changed": "调查记录已更新，请刷新案件后再查看报告。",
+      lanl_upload_limit: "LANL 上传上限为 4 MiB。",
+      lanl_row_limit: "请提供 1 至 2,000 条 LANL JSONL 记录。",
+      invalid_lanl_scenario: "请检查账号、主机方向和数据集相对秒。",
       exercise_not_ready: "所选演练尚未完成回放。请重新选择数据来源。",
       exercise_evidence_incomplete: "演练数据未通过核验，请选择其他来源或生成新的演练数据。",
       submission_conflict: "提交编号已被使用，请重新打开案件表单。",
@@ -270,8 +279,18 @@ function classifyLayer(entityType, scope) {
 }
 
 function buildGraphModel(graphData, timelineItems) {
-  const rawNodes = graphData?.nodes || [];
-  const rawEdges = graphData?.edges || [];
+  let rawNodes = graphData?.nodes || [];
+  let rawEdges = graphData?.edges || [];
+  const scoped = graphData?.review?.find((row) => row.reason === "identity_target_scope");
+  if (scoped) {
+    const scopeRefs = new Set(scoped.evidence_refs);
+    rawEdges = rawEdges.map((edge) => ({ ...edge, evidence_refs: edge.evidence_refs.filter((ref) => scopeRefs.has(ref)) }))
+      .filter((edge) => edge.evidence_refs.length);
+    const included = new Set(rawEdges.flatMap((edge) => [edge.from, edge.to]));
+    rawNodes = rawNodes.filter((node) => included.has(node.entity_id)).map((node) => ({
+      ...node, evidence_refs: node.evidence_refs.filter((ref) => scopeRefs.has(ref)),
+    }));
+  }
   const eventRank = new Map();
   (timelineItems || []).forEach((ev, idx) => {
     if (ev.event_id && !eventRank.has(ev.event_id)) eventRank.set(ev.event_id, idx + 1);
@@ -291,7 +310,7 @@ function buildGraphModel(graphData, timelineItems) {
       sub: n.entity_type || "entity",
       baseRank,
       refs: new Set(n.evidence_refs || []),
-      tone: ["process", "message", "alert"].includes(String(n.entity_type || "").toLowerCase()) ? "fox" : "indigo",
+      tone: "indigo",
     });
   });
 
@@ -647,7 +666,7 @@ async function loadTimeline(offset, selectedView = view) {
   const rows = data.items.map((item) => {
     const row = element("tr");
     row.append(
-      element("td", item.occurred_at || "—", "mono"),
+      element("td", item.occurred_at || (item.dataset_second !== undefined ? `LANL +${item.dataset_second}s · 原始行 ${item.source_line}` : "—"), "mono"),
       element("td", item.event_type),
       element("td", item.source_type, "mono"),
     );
@@ -975,6 +994,9 @@ async function openCase(id, focus = false) {
   if (!ids.test(id)) return;
   const currentView = ++view;
   snapshot = id;
+  get("identity-observation").hidden = true;
+  get("identity-observation").replaceChildren();
+  get("timeline-clock").textContent = "UTC";
   runId = "";
   reviewEvidence = new Map();
   reviewFocusTarget = "";
@@ -1064,6 +1086,19 @@ async function openCase(id, focus = false) {
 
     runId = analysis.run_id;
     const decision = analysis.sufficiency;
+    const login = analysis.hypotheses.find((item) => item.kind === "identity_network_logon");
+    if (login) {
+      get("timeline-clock").textContent = "UTC / LANL 相对秒";
+      const field = get("identity-observation");
+      const citations = analysis.claims.filter((claim) => claim.hypothesis_id === login.hypothesis_id)
+        .flatMap((claim) => claim.evidence_refs).filter((ref) => !ref.startsWith("scenario:"));
+      field.replaceChildren(element("strong", login.status === "supported" ? "已观察到指定跨主机网络登录" : "指定网络登录待核实"),
+        ...[...new Set(citations)].map(reference));
+      const target = graphData?.scenario?.identity_target;
+      if (target) field.append(element("span",
+        `${target.account} · ${target.source_host} → ${target.destination_host} · LANL +${target.dataset_second}s`, "muted"));
+      field.hidden = false;
+    }
     verdict.dataset.state = decision.verdict;
     verdict.textContent = ({
       supported: "证据支持",
@@ -1106,6 +1141,7 @@ async function openCase(id, focus = false) {
     const labels = {
       endpoint_compromise: "端点失陷",
       account_compromise: "账户失陷",
+      identity_network_logon: "跨主机网络登录",
       benign_routine: "正常活动",
       false_correlation: "错误关联",
       insufficient_visibility: "可见性不足",
@@ -1344,6 +1380,13 @@ function intakeStatus(message = "", error = false) {
 async function loadSources(selected = "") {
   const module = intakeModules.find(({ id }) => id === intakeModule.value);
   const current = ++sourceRequest;
+  const lanl = module.id === "lanl_auth";
+  get("intake-lanl").hidden = !lanl;
+  get("intake-exercise").hidden = lanl;
+  if (lanl) {
+    if (!submitting) get("submit-intake").disabled = false;
+    return;
+  }
   const hint = get("intake-source-hint");
   intakeSource.replaceChildren(new Option(module.new_source_label, ""));
   hint.textContent = `${module.source_hint} 正在读取已有来源…`;
@@ -1414,13 +1457,34 @@ get("intake-form").addEventListener("submit", async (event) => {
     return;
   }
   const input = { module: intakeModule.value, case_name: name, source_id: intakeSource.value || null };
-  const key = JSON.stringify(input);
-  if (pendingSubmission?.key !== key) pendingSubmission = { key, id: crypto.randomUUID() };
+  const lanl = input.module === "lanl_auth";
+  const file = get("lanl-file").files[0];
+  const seconds = get("lanl-second").value;
+  const target = {
+    account: get("lanl-account").value.trim(), source_host: get("lanl-source-host").value.trim(),
+    destination_host: get("lanl-destination-host").value.trim(), dataset_second: Number(seconds),
+  };
+  if (lanl && (!file || !seconds || !Number.isSafeInteger(target.dataset_second) || target.dataset_second < 0
+      || !target.account || !target.source_host || !target.destination_host || target.source_host === target.destination_host)) {
+    intakeStatus("请选择日志文件，并填写账号、两台不同的主机和有效的相对秒。", true);
+    return;
+  }
+  if (lanl && file.size > 4 * 1024 * 1024 - 2048) {
+    intakeStatus("LANL 上传上限为 4 MiB（含调查范围）。", true);
+    return;
+  }
+  const scenario = { kind: "lanl_identity", case_id: name, target };
+  const key = JSON.stringify(lanl ? scenario : input);
+  if (pendingSubmission?.key !== key || pendingSubmission.file !== (lanl ? file : null)) {
+    pendingSubmission = { key, file: lanl ? file : null, id: crypto.randomUUID() };
+  }
   submitting = true;
   get("intake-fields").disabled = get("close-intake").disabled = get("submit-intake").disabled = true;
   intakeStatus("正在导入证据并生成调查结果…");
   try {
-    const result = await request(`${intakeApi}/submissions`, { ...input, request_id: pendingSubmission.id });
+    const result = lanl
+      ? await request(`${intakeApi}/lanl?request_id=${pendingSubmission.id}`, new Blob([JSON.stringify(scenario), "\n", file]))
+      : await request(`${intakeApi}/submissions`, { ...input, request_id: pendingSubmission.id });
     pendingSubmission = undefined;
     get("intake-form").reset();
     intakeDialog.close();

@@ -18,6 +18,7 @@ from sentinelflow.connectors import (
     RejectedRow, SourceIdentity, validate_network_sensor, validate_otrf_sysmon, validate_psl, validate_wazuh,
 )
 from sentinelflow.evidence import require_canonical_integrity, stage_source_evidence
+from sentinelflow.lanl import CONNECTOR as LANL_CONNECTOR, validate_lanl
 from sentinelflow.models import CanonicalEvent, SourceImportBatch, SourceImportRow
 from sentinelflow.normalization import normalize_event, source_event_uuid
 from sentinelflow.serialization import canonical_payload_digest, json_line, source_line_bytes, timestamp
@@ -29,6 +30,7 @@ CONNECTORS = {
     "otrf_sysmon": validate_otrf_sysmon,
     "network_sensor": validate_network_sensor,
     "botsv3": validate_botsv3,
+    LANL_CONNECTOR: validate_lanl,
 }
 INSERT_CHUNK = 500
 

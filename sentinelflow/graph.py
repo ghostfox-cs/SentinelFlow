@@ -9,7 +9,8 @@ from sqlalchemy import insert, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from sentinelflow.entities import Scenario, resolve_entities
+from sentinelflow.entities import LanlScenario, Scenario, resolve_entities, scenario_summary
+from sentinelflow.lanl import CONNECTOR as LANL_CONNECTOR
 from sentinelflow.evidence import export_evidence_ref, inspect_evidence, stage_scenario_evidence
 from sentinelflow.models import GraphEdge, GraphEdgeEvidence, GraphNode, GraphSnapshot, SnapshotTimeline
 from sentinelflow.serialization import json_line, timestamp
@@ -115,6 +116,14 @@ def _event_edges(event: dict, destination: dict | None, scenario: Scenario | Non
             _add_edge(edges, roles[source], relation, roles[target], (ref,))
         else:
             gaps.append({"reason": "missing_entity_roles", "event_id": event["event_id"], "relation": relation})
+    if event_type == "auth.lanl_observed":
+        for source, relation, target in (
+            ("source_user", "auth_account_observed_at", "destination_host"),
+            ("source_host", "authentication_flow_observed_to", "destination_host"),
+            ("destination_user", "authentication_target_observed_at", "destination_host"),
+        ):
+            if source in roles and target in roles:
+                _add_edge(edges, roles[source], relation, roles[target], (ref,))
     if event_type == "network.connection":
         if destination is not None and "process" in roles:
             _add_edge(
@@ -123,7 +132,7 @@ def _event_edges(event: dict, destination: dict | None, scenario: Scenario | Non
             )
         else:
             gaps.append({"reason": "missing_network_endpoint", "event_id": event["event_id"]})
-    if scenario and "referenced_url" in roles and "message" in roles:
+    if isinstance(scenario, Scenario) and "referenced_url" in roles and "message" in roles:
         message, url = roles["message"], roles["referenced_url"]
         _add_edge(edges, message, "references", url, (scenario.evidence_ref,))
         if event_type == "email.link_accessed":
@@ -136,7 +145,7 @@ def _event_edges(event: dict, destination: dict | None, scenario: Scenario | Non
             )
 
 
-def _build(session: Session, report: dict, scenario: Scenario | None) -> dict:
+def _build(session: Session, report: dict, scenario: Scenario | LanlScenario | None) -> dict:
     edges = {}
     gaps = [
         item for item in report["review"]
@@ -160,7 +169,11 @@ def _build(session: Session, report: dict, scenario: Scenario | None) -> dict:
         _event_edges(event, destinations.get(event["event_id"]), scenario, edges, gaps)
 
     botsv3_only = connectors == {"botsv3"}
-    if botsv3_only:
+    identity_case = isinstance(scenario, LanlScenario) or connectors == {LANL_CONNECTOR}
+    if identity_case:
+        if not isinstance(scenario, LanlScenario):
+            gaps.append({"reason": "identity_target_not_supplied"})
+    elif botsv3_only:
         gaps.append({"reason": "botsv3_mail_endpoint_attribution_unverified"})
     elif "otrf_sysmon" not in connectors or connectors - {"otrf_sysmon", "network_sensor"}:
         for connector in ("psl", "wazuh"):
@@ -176,14 +189,22 @@ def _build(session: Session, report: dict, scenario: Scenario | None) -> dict:
             gaps.append({"reason": "network_connection_unobserved", "entity_id": process})
 
     if scenario is None:
-        if not botsv3_only:
+        if not botsv3_only and not identity_case:
             gaps.append({"reason": "scenario_not_supplied"})
     else:
         evidence[scenario.evidence_ref] = {"kind": "scenario", **report["scenario"]}
-        _assignment_edge(session, scenario, report, edges, gaps)
-        if not any(edge["type"] == "link_access_observed" for edge in edges.values()):
-            gaps.append({"reason": "scenario_link_access_unobserved"})
+        if isinstance(scenario, Scenario):
+            _assignment_edge(session, scenario, report, edges, gaps)
+            if not any(edge["type"] == "link_access_observed" for edge in edges.values()):
+                gaps.append({"reason": "scenario_link_access_unobserved"})
 
+    review = list(report["review"])
+    if isinstance(scenario, LanlScenario):
+        review.append({
+            "reason": "identity_target_scope",
+            "evidence_refs": sorted(event["source_evidence"]["evidence_ref"] for event in report["events"]
+                                    if event.get("matches_identity_target")),
+        })
     used = set()
     for edge in edges.values():
         edge["evidence_refs"] = sorted(edge["evidence_refs"])
@@ -194,7 +215,7 @@ def _build(session: Session, report: dict, scenario: Scenario | None) -> dict:
         "case_id": scenario.case_id if scenario else None,
         "scenario": report["scenario"],
         "gaps": gaps,
-        "review": report["review"],
+        "review": review,
         "nodes": report["entities"],
         "edges": sorted(edges.values(), key=lambda edge: edge["edge_id"]),
         "evidence": [evidence[ref] for ref in sorted(used)],
@@ -202,7 +223,7 @@ def _build(session: Session, report: dict, scenario: Scenario | None) -> dict:
 
 
 def build_graph(
-    session: Session, batch_ids: list[UUID], scenario: Scenario | None = None, *,
+    session: Session, batch_ids: list[UUID], scenario: Scenario | LanlScenario | None = None, *,
     supersedes_snapshot_id: UUID | None = None,
 ) -> dict | None:
     # Exclude writers of canonical inputs while making the multi-query observation.
@@ -227,10 +248,7 @@ def build_graph(
         return None
     graph = _build(session, report, usable_scenario)
     if scenario and usable_scenario is None:
-        graph.update(case_id=scenario.case_id, scenario={
-            "evidence_ref": scenario.evidence_ref, "sha256": scenario.digest,
-            "input_name": scenario.input_name, "case_id": scenario.case_id,
-        })
+        graph.update(case_id=scenario.case_id, scenario=scenario_summary(scenario))
         graph["gaps"] = [item for item in graph["gaps"] if item["reason"] != "scenario_not_supplied"]
         graph["gaps"].append({"reason": "scenario_evidence_unavailable", "evidence_ref": scenario.evidence_ref})
     graph["nodes"].sort(key=lambda node: node["entity_id"])

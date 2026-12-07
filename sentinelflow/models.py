@@ -236,7 +236,7 @@ class EvidenceAudit(Base):
 class SourceRegistration(Base):
     __tablename__ = "source_registrations"
     __table_args__ = (
-        CheckConstraint("connector IN ('psl', 'wazuh', 'otrf_sysmon', 'network_sensor', 'botsv3')", name="ck_registry_connector"),
+        CheckConstraint("connector IN ('psl', 'wazuh', 'otrf_sysmon', 'network_sensor', 'botsv3', 'lanl_auth')", name="ck_registry_connector"),
         CheckConstraint("status IN ('active','paused')", name="ck_registry_status"),
     )
 

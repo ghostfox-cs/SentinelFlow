@@ -1,10 +1,12 @@
 """Local case intake. Each module supplies sources and produces an investigated snapshot."""
 
 import json
+from hashlib import sha256
+from io import BytesIO
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
@@ -14,11 +16,12 @@ from sqlalchemy.orm import Session
 
 from sentinelflow import lab
 from sentinelflow.contracts import ContractError
-from sentinelflow.entities import parse_scenario
+from sentinelflow.entities import LanlScenario, ScenarioError, parse_scenario
 from sentinelflow.evidence import EvidenceIntegrityError
 from sentinelflow.graph import build_graph
 from sentinelflow.ingestion import CONNECTORS, stage_import
 from sentinelflow.investigation_security import RESPONSE_HEADERS
+from sentinelflow.lanl import CONNECTOR as LANL_CONNECTOR, PRODUCER
 from sentinelflow.models import Campaign, CaseSubmission
 from sentinelflow.reasoner import run_investigation
 from sentinelflow.replay import REFERENCE_CASE
@@ -151,7 +154,10 @@ def list_modules(request: Request, response: Response) -> dict:
         {"id": key, "label": module.label, "new_source_label": module.new_source_label,
          "source_hint": module.source_hint}
         for key, module in MODULES.items() if not read_only
-    ]}
+    ] + ([] if read_only else [{
+        "id": LANL_CONNECTOR, "label": "LANL 身份调查",
+        "source_hint": "上传 LANL Cyber1 认证 JSONL 切片并指定账号、两端主机与相对时间。",
+    }])}
 
 
 @router.get("/modules/{module}/sources", dependencies=[Depends(_require_intake)])
@@ -186,3 +192,64 @@ def submit_case(submission: Submission, session: Database, response: Response) -
     except SQLAlchemyError as error:
         raise HTTPException(503, "intake_storage_unavailable") from error
     return {"snapshot_id": str(receipt.snapshot_id)}
+
+
+MAX_LANL_BYTES = 4 * 1024 * 1024
+MAX_LANL_ROWS = 2000
+
+
+async def _lanl_body(request: Request) -> bytes:
+    if request.headers.get("content-type", "").split(";")[0] != "application/x-ndjson":
+        raise HTTPException(415, "expected_ndjson")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_LANL_BYTES:
+            raise HTTPException(413, "lanl_upload_limit")
+        body.extend(chunk)
+    return bytes(body)
+
+
+@router.post("/lanl", dependencies=[Depends(_require_intake), Depends(require_local_post)])
+def submit_lanl(request_id: UUID, raw: Annotated[bytes, Depends(_lanl_body)], session: Database, response: Response):
+    """The first line is the scoped scenario, followed by the byte-exact auth projection."""
+    response.headers.update(RESPONSE_HEADERS)
+    scenario_bytes, _, auth_bytes = raw.partition(b"\n")
+    count = auth_bytes.count(b"\n") + int(bool(auth_bytes) and not auth_bytes.endswith(b"\n"))
+    if not 1 <= count <= MAX_LANL_ROWS:
+        raise HTTPException(422, "lanl_row_limit")
+    try:
+        scenario = parse_scenario(scenario_bytes, "lanl-scenario.json")
+        if not isinstance(scenario, LanlScenario):
+            raise ScenarioError("A LANL identity scenario is required")
+    except ScenarioError as error:
+        raise HTTPException(422, "invalid_lanl_scenario") from error
+    fingerprint = uuid5(NAMESPACE_URL, "sentinelflow:lanl-intake:" + sha256(raw).hexdigest())
+    try:
+        session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                        {"key": f"sentinelflow:intake:{request_id}"})
+        receipt = session.get(CaseSubmission, request_id)
+        if receipt is not None:
+            if receipt.module != LANL_CONNECTOR or receipt.source_id != fingerprint:
+                raise HTTPException(409, "submission_conflict")
+            return {"snapshot_id": str(receipt.snapshot_id), "accepted": count}
+
+        scope = f"lanl-intake-{request_id}"
+        session.execute(text("LOCK TABLE canonical_events IN SHARE ROW EXCLUSIVE MODE"))
+        binding = register_source(session, LANL_CONNECTOR, scope, PRODUCER, PRODUCER,
+                                  actor="local-lanl-intake", reason="Scoped LANL authentication upload")
+        report = stage_import(session, LANL_CONNECTOR, BytesIO(auth_bytes), "lanl-auth.jsonl",
+                              instance_id=UUID(binding["instance_id"]), scope=scope)
+        if report["accepted"] != count:
+            raise HTTPException(422, {"code": "lanl_import_incomplete",
+                                     **{key: report[key] for key in ("accepted", "duplicate", "conflict", "rejected")}})
+        graph = build_graph(session, [UUID(report["batch_id"])], scenario)
+        snapshot_id = UUID(graph["snapshot_id"])
+        run_investigation(session, snapshot_id)
+        session.add(CaseSubmission(id=request_id, module=LANL_CONNECTOR, case_name=scenario.case_id,
+                                   source_id=fingerprint, snapshot_id=snapshot_id))
+        response.status_code = 201
+        return {"snapshot_id": str(snapshot_id), "accepted": count}
+    except (ContractError, EvidenceIntegrityError) as error:
+        raise HTTPException(409, "lanl_evidence_incomplete") from error
+    except SQLAlchemyError as error:
+        raise HTTPException(503, "intake_storage_unavailable") from error

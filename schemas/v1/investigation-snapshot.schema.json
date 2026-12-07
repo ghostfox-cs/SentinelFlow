@@ -140,7 +140,8 @@
                       "psl",
                       "otrf_sysmon",
                       "network_sensor",
-                      "botsv3"
+                      "botsv3",
+                      "lanl_auth"
                     ]
                   },
                   "source_bindings": {
@@ -179,6 +180,7 @@
                 "botsv3": {
                   "const": "1.0.0"
                 },
+                "lanl_auth": {"const": "1.0.0"},
                 "network_sensor": {
                   "const": "1.0.0"
                 }
@@ -345,6 +347,8 @@
               "null"
             ]
           },
+          "dataset_second": {"type": "integer", "minimum": 0},
+          "source_line": {"type": "integer", "minimum": 1},
           "source_type": {
             "type": "string"
           },

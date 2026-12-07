@@ -11,6 +11,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from sentinelflow.botsv3 import normalize_botsv3
 from sentinelflow.connectors import RejectedRow, SourceIdentity
 from sentinelflow.contracts import ContractError, validate_event
+from sentinelflow.lanl import CONNECTOR as LANL_CONNECTOR
 from sentinelflow.serialization import timestamp
 
 PSL_EVENTS = {
@@ -191,6 +192,16 @@ def normalize_event(
             "source_name": "Splunk BOTS v3",
             "source_instance_id": identity.instance_id,
         }
+    elif connector == LANL_CONNECTOR:
+        fields = {
+            "event_kind": "telemetry", "event_category": "authentication", "event_type": identity.event_type,
+            "event_action": "authentication_observed",
+            "event_outcome": "success" if record["outcome"] == "Success" else "failure",
+            "attributes": {key: value for key, value in record.items() if key != "outcome"},
+        }
+        occurred_at = None
+        source = {"source_id": identity.instance_id, "source_type": "identity_provider",
+                  "source_name": "LANL Cyber1 Authentication", "source_instance_id": identity.instance_id}
     elif connector == "network_sensor":
         fields, occurred_at = _network_sensor(record)
         source = {
@@ -216,11 +227,11 @@ def normalize_event(
         "source": {
             **source,
             "source_event_id": identity.event_id,
-            "source_event_id_quality": "collector_generated" if connector == "botsv3" else "source_reported",
+            "source_event_id_quality": "collector_generated" if connector in {"botsv3", LANL_CONNECTOR} else "source_reported",
         },
         "time": {
             "event_time": occurred_at,
-            "event_time_quality": "source_reported",
+            "event_time_quality": "unknown" if occurred_at is None else "source_reported",
             "collected_at": timestamp(collected_at),
             "normalized_at": timestamp(datetime.now(UTC)),
         },
