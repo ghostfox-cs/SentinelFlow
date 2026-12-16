@@ -29,9 +29,11 @@ def _emit(
     campaign: Campaign,
     event_type: str,
     occurred_at: datetime,
+    recipient: str = PARTICIPANT,
     **fields,
 ) -> None:
-    event_id = uuid5(campaign.id, event_type)
+    event_key = f'{event_type}:{recipient}' if campaign.composition and not event_type.startswith('campaign.') else event_type
+    event_id = uuid5(campaign.id, event_key)
     event = {
         "schema_version": "1.0.0",
         "event_id": str(event_id),
@@ -53,11 +55,11 @@ def _emit(
     }
     if not event_type.startswith("campaign."):
         event["recipient"] = {
-            "recipient_id": PARTICIPANT,
+            "recipient_id": recipient,
             "recipient_classification": "synthetic",
         }
         event["message"] = {
-            "message_id": str(uuid5(campaign.id, f"inbox:{PARTICIPANT}")),
+            "message_id": str(uuid5(campaign.id, f"inbox:{recipient}")),
             "template_id": "awareness-template-001",
         }
     validate_event("phishing", event)
@@ -68,8 +70,8 @@ def _emit(
     )
 
 
-def create_campaign(session: Session) -> Campaign:
-    campaign = Campaign(id=uuid4(), created_at=datetime.now(UTC))
+def create_campaign(session: Session, *, composition: dict | None = None) -> Campaign:
+    campaign = Campaign(id=uuid4(), created_at=datetime.now(UTC), composition=composition)
     session.add(campaign)
     session.flush()
     _emit(session, campaign, "campaign.created", campaign.created_at)
@@ -82,10 +84,12 @@ def start_campaign(session: Session, campaign: Campaign) -> datetime:
         return campaign.started_at
     campaign.started_at = max(campaign.created_at, datetime.now(UTC))
     _emit(session, campaign, "campaign.started", campaign.started_at)
-    _emit(
-        session, campaign, "email.submitted", campaign.started_at,
-        delivery={"sink_id": "offline-inbox", "smtp_status": "pending"},
-    )
+    recipients = campaign.composition['recipients'] if campaign.composition else [{'id': PARTICIPANT}]
+    for recipient in recipients:
+        _emit(
+            session, campaign, "email.submitted", campaign.started_at, recipient=recipient['id'],
+            delivery={"sink_id": "offline-inbox", "smtp_status": "pending"},
+        )
     return campaign.started_at
 
 
@@ -95,28 +99,34 @@ def record_action(
     action: Literal["view", "report"],
     *,
     occurred_at: datetime | None = None,
+    recipient: str = PARTICIPANT,
 ) -> None:
+    assigned = [r['id'] for r in campaign.composition['recipients']] if campaign.composition else [PARTICIPANT]
+    if recipient not in assigned:
+        raise ValueError('Recipient is not assigned to this campaign')
     if campaign.started_at is None:
         raise CampaignNotStarted("Start the campaign before using the inbox")
     occurred_at = occurred_at or max(campaign.started_at, datetime.now(UTC))
     if action == "view":
         _emit(
-            session, campaign, "link.accessed", occurred_at,
+            session, campaign, "link.accessed", occurred_at, recipient=recipient,
             interaction={
-                "tracking_token_id": str(uuid5(campaign.id, "offline-view")),
+                "tracking_token_id": str(uuid5(campaign.id, f"offline-view:{recipient}" if campaign.composition else "offline-view")),
                 "access_classification": "unknown",
                 "classification_method": "not_assessed",
             },
         )
     else:
         _emit(
-            session, campaign, "recipient.reported", occurred_at,
+            session, campaign, "recipient.reported", occurred_at, recipient=recipient,
             report={"report_channel": "training_portal"},
         )
 
 
 def replay(session: Session, campaign: Campaign) -> None:
     """Fill the reference actions and save one terminal replay per campaign."""
+    if campaign.composition:
+        raise ValueError('Custom messages do not have reference terminal evidence')
     if campaign.terminal_replay is not None:
         return
     start = start_campaign(session, campaign)

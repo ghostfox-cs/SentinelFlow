@@ -20,6 +20,7 @@ class Campaign(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     terminal_replay: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
+    composition: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class LabEvent(Base):

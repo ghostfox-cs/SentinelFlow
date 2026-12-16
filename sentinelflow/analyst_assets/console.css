@@ -500,6 +500,14 @@ tr:last-child td { border-bottom: 0; }
 .claims-list li:last-child { border-bottom: 0; }
 .claim-type { font-size: 11px; font-weight: 600; color: var(--muted); }
 .claim-refs { display: flex; flex-wrap: wrap; gap: 6px; }
+.claims-list .claim-hypothesis { gap: 12px; }
+.claim-hypothesis h3 { margin: 0; font-size: 14px; }
+.claim-relationship { border-left: 2px solid var(--border); padding-left: 12px; }
+.claim-relationship h4 { margin: 0 0 5px; }
+.claim-statement { padding: 7px 0; }
+.claim-citations { display: grid; gap: 5px; margin-top: 6px; }
+.claim-citation { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.claim-citation .reference { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 
 /* --- Hypotheses & Verified Report --- */
 .hyp-list { padding: 12px 15px; display: flex; flex-direction: column; gap: 10px; }
@@ -522,18 +530,23 @@ tr:last-child td { border-bottom: 0; }
 
 .report-content { padding: 14px 15px; display: flex; flex-direction: column; gap: 10px; }
 .report-status { font-size: 12px; color: var(--sage); font-weight: 600; }
-.report-pre {
+.report-markdown {
   margin: 0;
-  padding: 12px;
+  padding: 16px;
   border-radius: 9px;
   border: 1px solid var(--border);
   background: var(--bg);
-  font-size: 12px;
+  font-size: 13.5px;
   line-height: 1.65;
-  white-space: pre-wrap;
-  max-height: 460px;
-  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
+.report-markdown h3 { margin: 0 0 12px; font-size: 18px; }
+.report-markdown :is(h4,h5,h6) { margin: 18px 0 7px; font-size: 15px; }
+.report-markdown ul { margin: 4px 0 12px; padding-inline-start: 21px; }
+.report-markdown li { margin-block: 4px; }
+.report-markdown li ul { margin-block: 4px; }
+.report-markdown p { margin-bottom: 8px; }
+.report-markdown code { font-family: var(--code); padding: 1px 4px; border-radius: 4px; background: var(--surface); }
 
 /* --- Policy & Guardrails Trace + Package Manifest --- */
 .policy-list { display: flex; flex-direction: column; }
@@ -788,6 +801,7 @@ tr:last-child td { border-bottom: 0; }
 .graph-selection { border-top: 1px solid var(--border); font-size: 12px; }
 .graph-selection .reference { overflow-wrap: anywhere; }
 
+#snapshot-meta { max-width: 100%; overflow-wrap: anywhere; }
 /* Evidence evaluation and compliance review */
 .fact-item dd .ghost-btn { display: block; margin-top: 5px; }
 .gap-review-row, .review-item-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -811,3 +825,21 @@ tr:last-child td { border-bottom: 0; }
 
 #intake-lanl, #intake-exercise { display: grid; gap: 8px; min-width: 0; }
 #intake-lanl input { min-width: 0; max-width: 100%; }
+/* Dotted process canvas, scoped to the four-lane event graph. */
+#swimlane-svg-wrap {
+  background-image: radial-gradient(circle, var(--muted) 0.6px, transparent 0.8px);
+  background-size: 20px 20px;
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--muted) 32%, transparent) 0.8px, transparent 1px);
+}
+#graph-canvas .map-lane { fill: transparent; stroke-dasharray: 3 5; }
+#graph-canvas .node-rect {
+  stroke: var(--border);
+  filter: drop-shadow(0 2px 3px rgb(0 0 0 / 9%));
+}
+#graph-canvas .graph-node:hover .node-rect,
+#graph-canvas .graph-node:focus .node-rect,
+#graph-canvas .node-selected .node-rect { stroke: var(--fox); }
+#graph-canvas .map-line-observed { stroke: var(--muted); }
+#graph-canvas .map-line { stroke-linecap: round; }
+#graph-canvas .map-node-icon { fill: var(--fox-soft); }
+#graph-canvas .map-node-mark { fill: var(--fox); font-size: 13px; font-weight: 700; text-anchor: middle; dominant-baseline: central; }
