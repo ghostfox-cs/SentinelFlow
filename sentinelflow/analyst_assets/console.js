@@ -18,6 +18,8 @@ const gapLabels = {
   independent_corroboration_unobserved: "缺少独立来源佐证",
   scoped_investigation_chain_unverified: "邮件、身份与终端事件的关联待核实",
   scenario_assignment_unresolved: "收件人与终端的关联待核实",
+  scenario_assignment_missing_or_invalid: "尚未提供收件人与终端的归属证据",
+  scenario_link_unmatched: "邮件链接与访问记录尚未匹配",
   scenario_link_access_unobserved: "未观察到邮件链接访问",
   process_creation_unobserved: "未观察到进程创建记录",
   network_connection_unobserved: "未观察到网络连接记录",
@@ -25,6 +27,8 @@ const gapLabels = {
   unverified_source_evidence: "原始证据待核验",
 };
 const recommendationLabels = {
+  "collect missing cross-layer telemetry (endpoint Sysmon/Wazuh or email gateway records)": "补充终端或邮件网关记录，核实跨来源活动",
+  "verify message-id and tracking link mapping in email gateway audit logs": "在邮件网关日志中核对邮件编号与追踪链接的对应关系",
   "collect SMTP acceptance for the scoped message and recipient": "查找该邮件和收件人的邮件服务器接收记录",
   "verify causal linkage between temporally adjacent cross-source events": "用关联标识和独立日志验证跨来源事件的因果关系",
   "collect an additional telemetry source tied to the same scoped activity": "补充同一活动的独立日志来源",
@@ -230,7 +234,7 @@ async function loadEvidence(ref) {
     addEvRow(dl, "行号", origin?.line ? `L${origin.line}` : (data.line ? `L${data.line}` : "—"), true);
     if (origin?.connector || data.connector) addEvRow(dl, "连接器", origin?.connector || data.connector, true);
     const sha = data.catalog?.byte_sha256 || data.sha256 || "";
-    if (sha) addEvRow(dl, "Byte SHA-256", `${sha.slice(0, 18)}…`, true);
+    if (sha) addEvRow(dl, "Byte SHA-256", sha, true);
 
     const actions = element("div", "", "ev-actions");
     const rawBtn = element("button", "下载原文 (raw)", "primary-btn small-btn");
@@ -267,6 +271,7 @@ const SWIMLANES = [
   { key: "endpoint", label: "L3 终端" },
   { key: "network", label: "L4 网络与传感器" },
 ];
+const graphNodeMarks = {email: "邮", identity: "身", endpoint: "端", network: "网"};
 
 function classifyLayer(entityType, scope) {
   const t = String(entityType || "").toLowerCase();
@@ -486,6 +491,20 @@ function renderMapOverview(model) {
   overview.replaceChildren(map);
 }
 
+function roundedConnection(points) {
+  const route = points.filter(([x, y], i) => !i || x !== points[i - 1][0] || y !== points[i - 1][1]);
+  let path = `M ${route[0].join(" ")}`;
+  for (let i = 1; i < route.length - 1; i++) {
+    const [px, py] = route[i - 1], [x, y] = route[i], [nx, ny] = route[i + 1];
+    const before = Math.hypot(x - px, y - py);
+    const after = Math.hypot(nx - x, ny - y);
+    const radius = Math.min(13, before / 2, after / 2);
+    path += ` L ${x + (px - x) * radius / before} ${y + (py - y) * radius / before}`;
+    path += ` Q ${x} ${y} ${x + (nx - x) * radius / after} ${y + (ny - y) * radius / after}`;
+  }
+  return `${path} L ${route.at(-1).join(" ")}`;
+}
+
 function connectionPath(model, connection) {
   const a = model.byId.get(connection.from);
   const b = model.byId.get(connection.to);
@@ -500,9 +519,11 @@ function connectionPath(model, connection) {
   const fromTrack = x1 + 14 + 26 * ((out.indexOf(connection) + 1) / (out.length + 1));
   const toTrack = x2 - 14 - 26 * ((incoming.indexOf(connection) + 1) / (incoming.length + 1));
   if (forward && b.step === a.step + 1) {
-    return `M ${x1} ${y1} H ${(fromTrack + toTrack) / 2} V ${y2} H ${x2}`;
+    const middle = (fromTrack + toTrack) / 2;
+    return `M ${x1} ${y1} C ${middle} ${y1}, ${middle} ${y2}, ${x2} ${y2}`;
   }
-  return `M ${x1} ${y1} H ${fromTrack} V ${connection.track} H ${toTrack} V ${y2} H ${x2}`;
+  return roundedConnection([[x1, y1], [fromTrack, y1], [fromTrack, connection.track],
+    [toTrack, connection.track], [toTrack, y2], [x2, y2]]);
 }
 
 function renderSwimlane() {
@@ -603,15 +624,17 @@ function renderSwimlane() {
     const x = node.x - NODE_WIDTH / 2;
     const y = node.y - NODE_HEIGHT / 2;
     const tone = node.tone === "fox" ? "#E05A47" : "#6384B8";
-    const meta = svgEl("text", { x: x + 12, y: y + 18, class: "map-node-meta", fill: tone });
+    const mark = svgEl("text", { x: x + 25, y: y + 27, class: "map-node-mark", "aria-hidden": "true" });
+    mark.textContent = graphNodeMarks[node.layer];
+    const meta = svgEl("text", { x: x + 47, y: y + 19, class: "map-node-meta", fill: tone });
     meta.textContent = `T${node.step} · ${node.sub}`;
-    const label = svgEl("text", { x: x + 12, y: y + 38, class: "map-node-title" });
+    const label = svgEl("text", { x: x + 47, y: y + 38, class: "map-node-title" });
     const characters = [...node.label];
-    label.textContent = characters.length > 18 ? `${characters.slice(0, 17).join("")}…` : node.label;
+    label.textContent = characters.length > 9 ? `${characters.slice(0, 8).join("")}…` : node.label;
     group.append(title, svgEl("rect", {
       x, y, width: NODE_WIDTH, height: NODE_HEIGHT, rx: 9, class: "node-rect",
       fill: "var(--surface)", stroke: selected ? "#D88B44" : tone, "stroke-width": selected ? 2.5 : 1.4,
-    }), meta, label);
+    }), svgEl("rect", { x: x + 10, y: y + 11, width: 30, height: 30, rx: 7, class: "map-node-icon" }), mark, meta, label);
     actOnGraphItem(group, () => chooseMapNode(node));
     svg.append(group);
   }
@@ -736,7 +759,7 @@ function renderPolicyAndPackage(pkg) {
   metaBox.replaceChildren();
   addFact(metaBox, "Schema 版本", pkg.schema_version || "—");
   addFact(metaBox, "Run ID", pkg.run_id ? `${pkg.run_id.slice(0, 14)}…` : "—");
-  addFact(metaBox, "Package SHA-256", pkg.package_sha256 ? `${pkg.package_sha256.slice(0, 16)}…` : "—");
+  addFact(metaBox, "Package SHA-256", pkg.package_sha256 || "—");
   if (pkg.budget) {
     addFact(metaBox, "查询预算使用", `${pkg.budget.used ?? pkg.actions?.length ?? 0} / ${pkg.budget.limit ?? "—"}`);
   }
@@ -1042,7 +1065,7 @@ async function openCase(id, focus = false) {
     get("case-title").textContent = title;
     get("hdr-case").textContent = title;
     get("snapshot-label").textContent = `snapshot: ${id}`;
-    get("snapshot-meta").textContent = data.snapshot_sha256 ? `sha256:${data.snapshot_sha256.slice(0, 14)}…` : "";
+    get("snapshot-meta").textContent = data.snapshot_sha256 ? `sha256:${data.snapshot_sha256}` : "";
 
     const verdict = get("verdict");
     const seal = get("verdict-seal");
@@ -1148,18 +1171,40 @@ async function openCase(id, focus = false) {
     };
     const types = { supporting: "支持", refuting: "反驳", contextual: "上下文", gap_note: "证据缺口" };
     const categories = new Map(analysis.hypotheses.map((h) => [h.hypothesis_id, h.kind]));
-
-    const claimNodes = analysis.claims.map((claim) => {
-      const item = element("li");
-      const citations = element("div", "", "claim-refs");
-      citations.append(...claim.evidence_refs.map(reference));
-      const kind = categories.get(claim.hypothesis_id);
-      item.append(
-        element("span", `${labels[kind] || kind} · ${types[claim.claim_type] || claim.claim_type}`, "claim-type"),
-        element("span", claim.statement),
-        citations,
-      );
-      return item;
+    const claimsByHypothesis = new Map();
+    for (const claim of analysis.claims) {
+      const key = claim.hypothesis_id;
+      if (!claimsByHypothesis.has(key)) claimsByHypothesis.set(key, new Map());
+      const byType = claimsByHypothesis.get(key);
+      if (!byType.has(claim.claim_type)) byType.set(claim.claim_type, []);
+      byType.get(claim.claim_type).push(claim);
+    }
+    const claimNodes = [...claimsByHypothesis].map(([id, byType]) => {
+      const kind = categories.get(id);
+      const hypothesis = element("li", "", "claim-hypothesis");
+      hypothesis.append(element("h3", labels[kind] || kind || "未归类主张"));
+      const orderedTypes = new Set([...Object.keys(types), ...byType.keys()]);
+      for (const type of orderedTypes) {
+        const claims = byType.get(type);
+        if (!claims) continue;
+        const group = element("section", "", "claim-relationship");
+        group.append(element("h4", types[type] || type, "claim-type"));
+        for (const claim of claims) {
+          const item = element("article", "", "claim-statement");
+          item.append(element("p", claim.statement));
+          const citations = element("div", "", "claim-citations");
+          for (const ref of claim.evidence_refs) {
+            const citation = element("div", "", "claim-citation");
+            citation.append(reference(ref));
+            if (ref.startsWith("scenario:")) citation.append(element("span", "场景配置", "muted small-text"));
+            citations.append(citation);
+          }
+          if (citations.childElementCount) item.append(citations);
+          group.append(item);
+        }
+        hypothesis.append(group);
+      }
+      return hypothesis;
     });
     if (claimNodes.length) get("claims").replaceChildren(...claimNodes);
 
@@ -1286,6 +1331,71 @@ function paginate(offset) {
 get("previous").addEventListener("click", () => paginate(Math.max(0, timelineOffset - pageSize)));
 get("next").addEventListener("click", () => paginate(timelineOffset + pageSize));
 
+// Render the Markdown emitted by the report generator using text-only DOM nodes.
+function renderReportMarkdown(markdown) {
+  const fragment = document.createDocumentFragment();
+  const appendInline = (container, text) => {
+    let cursor = 0;
+    for (const match of text.matchAll(/`([^`]+)`|\*\*([^*]+)\*\*/g)) {
+      container.append(document.createTextNode(text.slice(cursor, match.index)));
+      container.append(match[1] !== undefined ? element("code", match[1]) : element("strong", match[2]));
+      cursor = match.index + match[0].length;
+    }
+    container.append(document.createTextNode(text.slice(cursor)));
+  };
+
+  let list = null;
+  let lastItem = null;
+  let nested = null;
+  let paragraph = [];
+  function flushParagraph() {
+    if (!paragraph.length) return;
+    const block = element("p");
+    appendInline(block, paragraph.join(" "));
+    fragment.append(block);
+    paragraph = [];
+  }
+
+  for (const line of markdown.split(/\r?\n/)) {
+    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+    const bullet = /^( *)(?:-|\*|\+)\s+(.+)$/.exec(line);
+    if (bullet) {
+      flushParagraph();
+      if (!list) {
+        list = element("ul");
+        fragment.append(list);
+      }
+      const item = element("li");
+      appendInline(item, bullet[2]);
+      if (bullet[1].length >= 2 && lastItem) {
+        if (!nested) {
+          nested = element("ul");
+          lastItem.append(nested);
+        }
+        nested.append(item);
+      } else {
+        list.append(item);
+        lastItem = item;
+        nested = null;
+      }
+      continue;
+    }
+    list = lastItem = nested = null;
+    if (heading) {
+      flushParagraph();
+      const title = element(`h${Math.min(heading[1].length + 2, 6)}`);
+      appendInline(title, heading[2]);
+      fragment.append(title);
+    } else if (line.trim()) {
+      paragraph.push(line.trim());
+    } else {
+      flushParagraph();
+    }
+  }
+  flushParagraph();
+  return fragment;
+}
+
 get("verify-report").addEventListener("click", async () => {
   const selectedView = view;
   get("report-content").hidden = false;
@@ -1294,8 +1404,8 @@ get("verify-report").addEventListener("click", async () => {
   try {
     const data = await request(`${api}/${snapshot}/report?expected_run_id=${encodeURIComponent(runId)}`);
     if (selectedView !== view) return;
-    get("report-status").textContent = `✓ 已核验报告、冻结快照与证据引用（package_sha256: ${data.package_sha256.slice(0, 16)}…）`;
-    get("report-text").textContent = data.report_markdown;
+    get("report-status").textContent = `✓ 已核验报告、冻结快照与证据引用（package_sha256: ${data.package_sha256}）`;
+    get("report-text").replaceChildren(renderReportMarkdown(data.report_markdown));
   } catch (error) {
     if (selectedView === view) {
       get("report-status").textContent = error.message;

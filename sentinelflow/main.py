@@ -17,6 +17,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
 from sentinelflow import __version__, lab
+from sentinelflow.lab_tracking import render_tracking
+from sentinelflow.mail_lab import install_mail_lab
 from sentinelflow.contracts import ROOT
 from sentinelflow.database import database_url, make_engine, make_session_factory
 from sentinelflow.intake import router as intake_router
@@ -74,6 +76,7 @@ def jsonl_attachment(name: str, events: list[dict]) -> Response:
 def create_app(url: str | None = None) -> FastAPI:
     expected_heads = set(ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini"))).get_heads())
     accounts = configured_accounts()
+    custom_mail = accounts is None and os.environ.get("SENTINELFLOW_LOCAL_MAIL_LAB") == "1"
     engine = make_engine(url or database_url())
     review_url = os.environ.get("SENTINELFLOW_REVIEW_DATABASE_URL") if accounts is not None else None
     review_engine = make_engine(review_url) if review_url else None
@@ -194,6 +197,8 @@ def create_app(url: str | None = None) -> FastAPI:
             for campaign in campaigns
         )
         body = "<p>使用虚拟收件人练习识别和举报可疑邮件。</p>"
+        if custom_mail:
+            body += '<a class="download" href="/mail-lab">进入邮件演练</a>'
         body += post_button("/lab", "创建演练活动")
         body += f"<h2>最近的活动</h2><ul>{items}</ul>" if items else ""
         return page("本地安全意识演练", body)
@@ -206,6 +211,8 @@ def create_app(url: str | None = None) -> FastAPI:
     @app.get("/lab/{campaign_id}", response_class=HTMLResponse)
     def show_campaign(campaign_id: UUID, session: Database):
         campaign = _campaign(session, campaign_id)
+        if campaign.composition and custom_mail:
+            return RedirectResponse(f'/mail-lab?campaign={campaign.id}',303)
         path = f"/lab/{campaign.id}"
         events = lab.events_for(session, campaign_id)
         counts = lab.statistics(events, campaign)
@@ -239,6 +246,7 @@ def create_app(url: str | None = None) -> FastAPI:
                 + report
                 + "</div></article>"
             )
+        body += render_tracking(events)
         return page("演练活动", body)
 
     @app.post(
@@ -250,6 +258,8 @@ def create_app(url: str | None = None) -> FastAPI:
         if operation == "start":
             lab.start_campaign(session, campaign)
         else:
+            if campaign.composition:
+                raise HTTPException(409, '自定义邮件请使用逐封邮件操作，不生成预设终端证据。')
             lab.replay(session, campaign)
         return RedirectResponse(f"/lab/{campaign_id}", status_code=303)
 
@@ -291,6 +301,8 @@ def create_app(url: str | None = None) -> FastAPI:
         campaign = _campaign(session, campaign_id)
         return lab.statistics(lab.events_for(session, campaign_id), campaign)
 
+    if custom_mail:
+        install_mail_lab(app, page)
     return app
 
 

@@ -1,0 +1,38 @@
+<style>
+main { --line:#cad4e3; width:min(1100px,95%); max-width:1100px; }
+main input, main select, main textarea {width:100%; padding:10px; margin:8px 0 16px; border:1px solid var(--line);border-radius:6px}
+main .secondary {background:#fff;color:#243550;border:1px solid var(--line)}
+
+.simulation-note{padding:12px 16px;background:#edf2ff;border-left:3px solid #325bdd;color:#32518e}.mail-tabs{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:24px 0}.mail-tabs a{margin-left:auto}.mail-tabs button[aria-pressed=true]{background:#325bdd;color:white;border-color:#325bdd}
+.mail-compose-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px}.mail-preview{align-self:start;background:#fafbfd;border:1px solid var(--line);border-radius:8px;padding:24px;overflow-wrap:anywhere}.mail-preview h3{font-size:22px}.badge{color:#325bdd;font-size:12px}#preview-content{min-height:180px;border-top:1px solid var(--line);padding:20px 0;white-space:pre-wrap}.section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.section-heading h2{margin:0}
+.mail-metrics{display:flex;border:1px solid var(--line);border-radius:8px;margin:24px 0}.mail-metrics>div{flex:1;padding:16px}.mail-metrics span,.mail-metrics strong{display:block}.mail-metrics span{font-size:12px;color:var(--muted)}.mail-metrics strong{font-size:26px}.mail-tracking-grid{display:grid;grid-template-columns:210px minmax(0,1fr);gap:26px}.recipient-choice{display:block;width:100%;text-align:left;margin-bottom:10px;overflow-wrap:anywhere}.recipient-choice[aria-pressed=true]{background:#edf2ff;border-color:#8099ed;color:#214bb9}.mail-body{background:#fafbfd;border:1px solid var(--line);border-radius:8px;padding:20px;white-space:pre-wrap;overflow-wrap:anywhere}.mail-actions{display:flex;gap:10px;margin:18px 0 28px;flex-wrap:wrap}button:disabled{opacity:.55;cursor:default}.event-timeline{padding-left:20px}.event-timeline li{border-left:2px solid var(--line);padding:0 0 20px 14px;overflow-wrap:anywhere}.event-timeline li::marker{color:#325bdd}.event-timeline p{margin:6px 0;font-size:13px}summary{cursor:pointer;color:#325bdd}#compose-error{color:#b42318}#mail-status{color:#2455bb;min-height:24px}
+@media(max-width:1050px){.mail-compose-grid{grid-template-columns:1fr}.mail-tracking-grid{grid-template-columns:160px minmax(0,1fr)}}
+@media(max-width:700px){.mail-tracking-grid{grid-template-columns:1fr}}
+</style>
+<script defer src="/analyst/assets/mail_lab.js"></script>
+<p>编辑本地模拟邮件，分别查看每位收件人的访问与举报记录。</p>
+<p class="simulation-note">全部收件人均为模拟主体；创建操作不会发送真实邮件。链接访问不等同于确认人工点击。</p>
+<div class="mail-tabs" aria-label="邮件演练页面"><button id="tab-create" aria-pressed="false" class="secondary">创建邮件</button><button id="tab-tracking" aria-pressed="true" class="secondary">邮件追踪</button><a href="/lab">预设场景演练</a></div>
+<section id="compose-pane" hidden>
+  <h2>创建模拟邮件</h2>
+  <div class="mail-compose-grid">
+    <form id="compose-form">
+      <label for="mail-subject">邮件主题</label><input id="mail-subject" maxlength="100" required placeholder="例如：内部培训安排确认">
+      <label for="mail-body">邮件正文</label><textarea id="mail-body" rows="8" maxlength="2000" required placeholder="输入培训演练内容"></textarea>
+      <label for="mail-recipients">模拟收件人</label><textarea id="mail-recipients" rows="4" required placeholder="培训参与者 A&#10;培训参与者 B"></textarea>
+      <p class="help">每行一位，最多 20 位；每位名称最多 50 字，请使用模拟名称。</p>
+      <p id="compose-error" role="alert"></p><button type="submit">创建本地演练</button>
+    </form>
+    <div class="mail-preview"><span class="badge">内容预览</span><h3 id="preview-title">邮件主题</h3><p id="preview-recipients">尚未选择收件人</p><div id="preview-content">输入正文后在这里预览。</div><p class="help">正文按纯文本呈现，HTML 和外部链接不会执行。</p></div>
+  </div>
+</section>
+<section id="tracking-pane">
+  <div class="section-heading"><h2>邮件追踪</h2><button id="refresh-campaigns" class="secondary">刷新记录</button></div>
+  <label for="campaign-select">选择演练活动</label><select id="campaign-select"><option value="">正在读取…</option></select><button id="more-campaigns" class="secondary" hidden>加载更早活动</button>
+  <p id="tracking-status" role="status"></p>
+  <div id="campaign-content" hidden>
+    <div class="mail-metrics" id="mail-metrics"></div>
+    <div class="mail-tracking-grid"><div><h3>收件人</h3><div id="recipient-list"></div></div><div id="mail-detail"></div></div>
+  </div>
+</section>
+<p id="mail-status" role="status" aria-live="polite"></p>
